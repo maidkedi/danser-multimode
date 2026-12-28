@@ -231,6 +231,38 @@ func initGameplay() *gameplay {
 			Path:       "",
 			AboveHpBar: false,
 		},
+		Mania: &maniaSettings{
+			ScrollSpeed: 26.0,
+			Upscroll:    false,
+			UseSkinIni:  true,
+
+			ScaleSpeedWithBPM: false,
+
+			ColumnWidthScale: 1.0,
+			StageOpacity:     1.0,
+			ShowKeyOverlay:   true,
+			ShowColumnLines:  true,
+			JudgementScale:   1.0,
+			ComboScale:       1.0,
+		},
+		Taiko: &taikoSettings{
+			ScrollSpeedMultiplier: 1.0,
+			PlayfieldScale:        1.0,
+			ShowKiaiFlash:         true,
+			ShowBarlines:          true,
+			ShowHitArcs:           true,
+			ShowDrumCombo:         true,
+			ShowPippidon:          true,
+		},
+		Catch: &catchSettings{
+			ShowHyperDashTrail:      true,
+			ShowHyperDashAura:       true,
+			ShowCaughtFruitsOnPlate: true,
+			ShowCatcherBeam:         true,
+			ShowCatcherCombo:        true,
+			FruitScale:              1.0,
+			CatcherScale:            1.0,
+		},
 		Statistics:              make([]*Statistic, 0),
 		SBFont:                  "",
 		HUDFont:                 "",
@@ -262,6 +294,9 @@ type gameplay struct {
 	Mods                    *mods
 	Boundaries              *boundaries
 	Underlay                *underlay
+	Mania                   *maniaSettings `json:"Mania" label:"osu!mania"`
+	Taiko                   *taikoSettings `json:"Taiko" label:"osu!taiko"`
+	Catch                   *catchSettings `json:"Catch" label:"osu!catch"`
 	Statistics              []*Statistic `new:"InitStatistic" minSize:"0" wiki:"Help|https://github.com/Wieku/danser-go/wiki/Templates"`
 	SBFont                  string       `label:"Scoreboard / Ranking font" file:"Select SBR font" filter:"TrueType/OpenType Font (*.ttf, *.otf)|ttf,otf" tooltip:"Sets the font that will be used for score board names and ranking panel (use Aller Light to match osu!)" liveedit:"false"`
 	HUDFont                 string       `label:"Overlay (HUD) font" file:"Select HUD font" filter:"TrueType/OpenType Font (*.ttf, *.otf)|ttf,otf" tooltip:"Sets the font that will be used for PP/UR/hit counts" liveedit:"false"`
@@ -276,6 +311,41 @@ type gameplay struct {
 	PPVersion               string `liveedit:"false" label:"PP counter version" combo:"211112|2021 pp rework (First Xexxar),220930|2022 pp rework,241007|2024 pp rework,250306|2025 Q1 update,251020|2025 Q4 update,latest|2026 Q3 update (latest)"`
 	LazerClassicScore       bool   `label:"Use \"Classic\" score for osu!lazer plays"`
 	AlwaysSkipIntro         bool   `liveedit:"false"`
+}
+
+type maniaSettings struct {
+	ScrollSpeed float64 `min:"1" max:"40" tooltip:"osu!mania scroll speed. 24 ≈ 475ms visible window"`
+	Upscroll    bool    `label:"Upscroll" tooltip:"Force upscroll, overriding the skin.ini [Mania] UpsideDown value"`
+	UseSkinIni  bool    `label:"Use skin.ini [Mania] settings" tooltip:"Respect skin.ini [Mania] layout and textures"`
+
+	ScaleSpeedWithBPM bool `label:"Scale scroll speed with BPM" tooltip:"Automatically scale the scroll speed to match the current BPM"`
+
+	ColumnWidthScale float64 `min:"0.25" max:"4" tooltip:"Scales the width of all mania columns (1.0 = skin/default width)"`
+	StageOpacity     float64 `min:"0" max:"1" tooltip:"Opacity of the mania stage / column background"`
+	ShowKeyOverlay   bool    `label:"Show key overlays" tooltip:"Show the Z/X/,/. key labels below the receptors"`
+	ShowColumnLines  bool    `label:"Show column lines" tooltip:"Show the vertical column separator lines"`
+	JudgementScale   float64 `min:"0.25" max:"3" tooltip:"Scale of the judgement graphic/text"`
+	ComboScale       float64 `min:"0.25" max:"3" tooltip:"Scale of the combo counter"`
+}
+
+type taikoSettings struct {
+	ScrollSpeedMultiplier float64 `min:"0.25" max:"4.0" label:"Scroll speed multiplier" tooltip:"Multiplier for the taiko scroll speed"`
+	PlayfieldScale        float64 `min:"0.5" max:"1.5" label:"Playfield scale" tooltip:"Scale of the taiko playfield"`
+	ShowKiaiFlash         bool    `label:"Show kiai flash" tooltip:"Show the kiai section flash effect"`
+	ShowBarlines          bool    `label:"Show barlines" tooltip:"Show measure barlines scrolling along the track"`
+	ShowHitArcs           bool    `label:"Show hit note arcs" tooltip:"Show hit notes flying up in a parabolic arc"`
+	ShowDrumCombo         bool    `label:"Show combo on drum" tooltip:"Show the combo counter inside the left drum"`
+	ShowPippidon          bool    `label:"Show Pippidon mascot" tooltip:"Show the animated Pippidon mascot if present in the skin"`
+}
+
+type catchSettings struct {
+	ShowHyperDashTrail      bool    `label:"Show hyperdash afterimage" tooltip:"Show the afterimage trail when dashing"`
+	ShowHyperDashAura       bool    `label:"Show hyperdash fruit aura" tooltip:"Show the red aura ring on hyperdash fruits"`
+	ShowCaughtFruitsOnPlate bool    `label:"Show caught fruits on plate" tooltip:"Show caught fruits piled on the catcher's plate"`
+	ShowCatcherBeam         bool    `label:"Show catcher light beam" tooltip:"Show the light beam above the catcher"`
+	ShowCatcherCombo        bool    `label:"Show combo on catcher" tooltip:"Show the colored combo counter above the catcher"`
+	FruitScale              float64 `min:"0.5" max:"2.0" label:"Fruit scale" tooltip:"Scale multiplier for falling fruits and droplets"`
+	CatcherScale            float64 `min:"0.5" max:"2.0" label:"Catcher scale" tooltip:"Scale multiplier for the catcher sprite"`
 }
 
 type boundaries struct {

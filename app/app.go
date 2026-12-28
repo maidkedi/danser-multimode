@@ -132,6 +132,8 @@ func run() {
 		mods := flag.String("mods", "", "Specify beatmap/play mods")
 		mods2 := flag.String("mods2", "", "Specify beatmap/play mods, lazer style")
 
+		mode := flag.Int64("mode", -1, "Game mode override: -1=auto, 0=standard, 1=taiko, 2=catch, 3=mania")
+
 		replay := flag.String("replay", "", replayDesc)
 		flag.StringVar(replay, "r", "", replayDesc+shorthand)
 
@@ -210,9 +212,7 @@ func run() {
 				panic(err)
 			}
 
-			if rp.PlayMode != 0 {
-				panic("Modes other than osu!standard are not supported")
-			}
+			*mode = int64(rp.PlayMode)
 
 			if rp.ReplayData == nil || len(rp.ReplayData) < 2 {
 				panic("Replay is missing input data")
@@ -358,6 +358,12 @@ func run() {
 				log.Println("Beatmap not found, closing...")
 				closeAfterSettingsLoad = true
 			} else {
+				if *mode >= 0 && *mode <= 3 {
+					settings.GAME_MODE = *mode
+				} else {
+					settings.GAME_MODE = beatMap.Mode
+				}
+
 				beatMap.UpdatePlayStats()
 				database.UpdatePlayStats(beatMap)
 			}

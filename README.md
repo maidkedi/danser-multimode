@@ -2,12 +2,22 @@
   <img width="500px" src="assets/textures/coinbig.png"/>
 </p>
 
-# danser-go
+# danser-multimode
 
-[![GitHub release](https://img.shields.io/github/release/wieku/danser-go.svg)](https://github.com/Wieku/danser-go/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/wieku/danser-go/total?label=Downloads)](https://github.com/Wieku/danser-go/releases)
-[![CodeFactor](https://www.codefactor.io/repository/github/wieku/danser-go/badge)](https://www.codefactor.io/repository/github/wieku/danser-go)
-[![Discord server](https://img.shields.io/discord/713705871758065685.svg?label=&logo=discord&logoColor=ffffff&color=7389D8&labelColor=6A7EC2)](https://discord.gg/UTPvbe8)
+Fork of [Wieku/danser-go](https://github.com/Wieku/danser-go) adding **osu!mania**, **osu!catch (CTB)**, and **osu!taiko** replay playback, recording, official PP/SR calculation, skin engine, and Launcher GUI support with **osu!stable** mechanics.
+
+> **Early Alpha (`v0.1.0-alpha.1`):** Active development fork — many improvements and edge cases are still being worked on. All original osu!standard functionality belongs to [Wieku/danser-go](https://github.com/Wieku/danser-go).
+
+## Added Multimode Features (osu!stable Mechanics)
+* **osu!mania (4K–18K, SplitStages, SpecialStyle):** Bar/circle/arrow skins, full `[Mania]` `skin.ini` keys, SV/BPM scroll, ScoreV1/ScoreV2 LN mechanics, `MR`, `RD`, `HD`, `FI`, `FL`, `DT`/`NC`, `HT`, `EZ`, `HR`, `NF`, `SD`, `PF`, `V2`, official `ppy/osu` SR/PP, Standard->Mania convert.
+* **osu!catch (CTB):** Fruits, Juice Streams (`LegacyLastTick`), Banana Showers, HyperDash borders/afterimages/`[CatchTheBeat]` colours, per-fruit hit lighting, plate fruit pile & throw physics, `HD`, `HR`, `DT`/`NC`, `HT`, `EZ`, `FL`, `RX`, `V2`, official `ppy/osu` SR/PP, Standard->Catch convert.
+* **osu!taiko:** Don/Kat/Big Notes (double-hit `300k`/`100k`), Drumroll, Swell/Spinner, dynamic SV/BPM scroll & barlines, left drum half-flash & combo, Pippidon animations, `HD`, `HR` (4/3x scroll), `FL`, `DT`/`NC`, `HT`, `EZ`, `RX`, `V2`, official `ppy/osu` SR/PP, Standard->Taiko convert.
+* **Launcher & Config Editor:** Game mode selector (`Standard`, `Taiko`, `Catch`, `Mania`), mode-aware Song Select (+ Converts), mode-aware Mod Popup, `Gameplay.{Mania,Catch,Taiko}` settings tabs, and `osu-default` fallback skin support.
+* **CLI:** `-mode=-1|0|1|2|3` (`-1` auto, `0` standard, `1` taiko, `2` catch, `3` mania).
+
+---
+
+## Original danser-go Overview
 
 danser-go is a GUI/CLI visualisation tool for osu!standard maps. It can also record osu! mode (stable and lazer) replays to mp4.
 

@@ -68,6 +68,9 @@ type HitObject struct {
 	StartTime float64
 	EndTime   float64
 
+	RawType  int
+	HitSound int
+
 	StackLeniency float64
 	StackIndexMap map[int64]int64
 

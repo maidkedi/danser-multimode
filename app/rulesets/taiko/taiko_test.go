@@ -1,0 +1,346 @@
+package taiko
+
+import (
+	"testing"
+
+	"github.com/wieku/danser-go/app/beatmap"
+	"github.com/wieku/danser-go/app/beatmap/difficulty"
+	"github.com/wieku/danser-go/app/beatmap/objects"
+	rplpa "github.com/wieku/rplpa"
+)
+
+// TestHitWindows checks the stable Taiko judgement windows for a few OD values.
+func TestHitWindows(t *testing.T) {
+	cases := []struct {
+		od              float64
+		great, good, miss float64
+	}{
+		{0, 50, 120, 135},
+		{5, 35, 80, 95},
+		{8, 26, 62, 80},
+		{10, 20, 50, 70},
+	}
+
+	for _, c := range cases {
+		great, good, miss := HitWindows(c.od)
+
+		if great != c.great || good != c.good || miss != c.miss {
+			t.Fatalf("OD %v: got (%v, %v, %v), want (%v, %v, %v)", c.od, great, good, miss, c.great, c.good, c.miss)
+		}
+		if great <= 0 || good <= 0 || miss <= 0 {
+			t.Fatalf("OD %v: non-positive windows (%v, %v, %v)", c.od, great, good, miss)
+		}
+		if great > good || good > miss {
+			t.Fatalf("OD %v: windows not ordered: (%v, %v, %v)", c.od, great, good, miss)
+		}
+	}
+}
+
+// TestHitWindowsMonotonic ensures higher OD tightens all judgement windows.
+func TestHitWindowsMonotonic(t *testing.T) {
+	prevGreat, prevGood, prevMiss := HitWindows(0)
+
+	for od := 0.5; od <= 10.0; od++ {
+		great, good, miss := HitWindows(od)
+
+		if great > prevGreat || good > prevGood || miss > prevMiss {
+			t.Fatalf("OD %v widened windows: (%v, %v, %v) after (%v, %v, %v)",
+				od, great, good, miss, prevGreat, prevGood, prevMiss)
+		}
+		if great <= 0 || good <= 0 || miss <= 0 {
+			t.Fatalf("OD %v: non-positive windows (%v, %v, %v)", od, great, good, miss)
+		}
+
+		prevGreat, prevGood, prevMiss = great, good, miss
+	}
+}
+
+// TestHitWindowsBounds checks the extreme OD values stay within sane limits.
+func TestHitWindowsBounds(t *testing.T) {
+	for _, od := range []float64{0, 10} {
+		great, good, miss := HitWindows(od)
+		if great > 100 || good > 200 || miss > 300 {
+			t.Fatalf("OD %v: implausible windows (%v, %v, %v)", od, great, good, miss)
+		}
+	}
+}
+
+func TestTaikoBigNoteDoubleHitBonus(t *testing.T) {
+	b := beatmap.NewBeatMap()
+	b.Mode = 1
+	b.Diff = difficulty.NewDifficulty(5, 5, 5, 5)
+	// Big Don (Finish = 4) at t=1000ms.
+	b.HitObjects = append(b.HitObjects, objects.CreateObject([]string{"256", "192", "1000", "1", "4", "0:0:0:0:"}))
+
+	// Single hand hit -> 300 score, DoubleHit=false.
+	singleFrames := []*rplpa.ReplayData{
+		{Time: 1000, KeyPressed: &rplpa.KeyPressed{LeftClick: true}},
+		{Time: 50, KeyPressed: &rplpa.KeyPressed{}},
+	}
+	pSingle := NewTaikoPlayer(b, singleFrames, "Single", difficulty.None)
+	for tm := 0.0; tm <= 1200.0; tm += 10.0 {
+		pSingle.Update(tm)
+	}
+	if pSingle.notes[0].DoubleHit {
+		t.Fatal("single hand hit should not trigger DoubleHit")
+	}
+
+	// Double hand hit (LeftClick then Key1 within 10ms) -> 2x score, DoubleHit=true, 300k popup.
+	doubleFrames := []*rplpa.ReplayData{
+		{Time: 1000, KeyPressed: &rplpa.KeyPressed{LeftClick: true}},
+		{Time: 10, KeyPressed: &rplpa.KeyPressed{LeftClick: true, Key1: true}},
+		{Time: 50, KeyPressed: &rplpa.KeyPressed{}},
+	}
+	pDouble := NewTaikoPlayer(b, doubleFrames, "Double", difficulty.None)
+	for tm := 0.0; tm <= 1200.0; tm += 10.0 {
+		pDouble.Update(tm)
+	}
+	if !pDouble.notes[0].DoubleHit {
+		t.Fatal("opposite-hand hit within 30ms should trigger DoubleHit")
+	}
+	if pDouble.score <= pSingle.score {
+		t.Fatalf("expected DoubleHit score (%d) > single hit score (%d)", pDouble.score, pSingle.score)
+	}
+}
+
+func TestTaikoSwellAlternatingAndEarlyComplete(t *testing.T) {
+	b := beatmap.NewBeatMap()
+	b.Mode = 1
+	b.Diff = difficulty.NewDifficulty(5, 5, 5, 5)
+	// Short spinner 1000..1500ms -> requiredHits ~ 4.
+	b.HitObjects = append(b.HitObjects, objects.CreateObject([]string{"256", "192", "1000", "8", "0", "1500"}))
+
+	p := NewTaikoPlayer(b, nil, "Auto", difficulty.None)
+	for tm := 0.0; tm <= 1600.0; tm += 10.0 {
+		p.Update(tm)
+	}
+	if !p.notes[0].Judged || p.notes[0].Result != 300 {
+		t.Fatalf("expected swell to complete with Result=300, got Judged=%v Result=%d Hits=%d/%d",
+			p.notes[0].Judged, p.notes[0].Result, p.notes[0].Hits, p.notes[0].RequiredHits)
+	}
+	if p.combo != 0 || p.score < 1000 {
+		t.Fatalf("expected swell completion combo=0 score>=1000, got combo=%d score=%d", p.combo, p.score)
+	}
+}
+
+func TestTaikoStandardConvertAndMods(t *testing.T) {
+	b := beatmap.NewBeatMap()
+	b.Mode = 0 // osu!standard convert
+	b.Diff = difficulty.NewDifficulty(5, 5, 5, 5)
+	b.HitObjects = append(b.HitObjects,
+		objects.CreateObject([]string{"100", "192", "500", "1", "0", "0:0:0:0:"}), // Don
+		objects.CreateObject([]string{"200", "192", "800", "1", "2", "0:0:0:0:"}), // Kat (Whistle)
+		objects.CreateObject([]string{"300", "192", "1100", "1", "12", "0:0:0:0:"}), // Big Kat (Clap+Finish)
+		objects.CreateObject([]string{"256", "192", "2000", "8", "0", "3000"}),     // Swell
+	)
+
+	notes, _ := ConvertBeatmap(b, difficulty.None)
+	if len(notes) != 4 {
+		t.Fatalf("expected 4 converted Taiko notes, got %d", len(notes))
+	}
+	if notes[0].Type != NoteDon || notes[0].IsBig {
+		t.Fatalf("note 0: got type=%v big=%v, want Don small", notes[0].Type, notes[0].IsBig)
+	}
+	if notes[1].Type != NoteKat || notes[1].IsBig {
+		t.Fatalf("note 1: got type=%v big=%v, want Kat small", notes[1].Type, notes[1].IsBig)
+	}
+	if notes[2].Type != NoteKat || !notes[2].IsBig {
+		t.Fatalf("note 2: got type=%v big=%v, want Kat big", notes[2].Type, notes[2].IsBig)
+	}
+	if notes[3].Type != NoteSwell || notes[3].RequiredHits < 1 {
+		t.Fatalf("note 3: got type=%v req=%d, want Swell", notes[3].Type, notes[3].RequiredHits)
+	}
+
+	// SD fails on first miss; NF survives; RX accepts wrong-color hit.
+	wrongColor := []*rplpa.ReplayData{
+		{Time: 500, KeyPressed: &rplpa.KeyPressed{RightClick: true}}, // Kat on Don
+		{Time: 50, KeyPressed: &rplpa.KeyPressed{}},
+	}
+	pSD := NewTaikoPlayer(b, wrongColor, "SD", difficulty.SuddenDeath)
+	for tm := 0.0; tm <= 700.0; tm += 10.0 {
+		pSD.Update(tm)
+	}
+	if !pSD.failed {
+		t.Fatal("SD should fail on wrong-colour miss")
+	}
+
+	pRX := NewTaikoPlayer(b, wrongColor, "RX", difficulty.Relax)
+	for tm := 0.0; tm <= 700.0; tm += 10.0 {
+		pRX.Update(tm)
+	}
+	if pRX.count300 != 1 {
+		t.Fatalf("RX should accept timing-accurate hit regardless of Don/Kat colour, got count300=%d", pRX.count300)
+	}
+
+	// HD fade & FL combo scaling.
+	if hdFade(800, 100, 1280, true) != 1.0 || hdFade(150, 100, 1280, true) != 0.0 {
+		t.Fatal("hdFade bounds mismatch")
+	}
+	if !(taikoFlashlightFraction(0) > taikoFlashlightFraction(150) && taikoFlashlightFraction(150) > taikoFlashlightFraction(250)) {
+		t.Fatal("expected taikoFlashlightFraction to shrink at 100 and 200 combo")
+	}
+}
+
+func TestTaikoFIFOFastStream(t *testing.T) {
+	b := beatmap.NewBeatMap()
+	b.Mode = 1
+	b.Diff = difficulty.NewDifficulty(5, 5, 6, 5) // OD 6: great=32, good=74, miss=90
+	// Fast 1/4 Kat stream 56ms apart: hitting 29ms late on note 0 is closer to note 1 (-27ms)
+	// than note 0 (+29ms). osu!stable FIFO must still judge note 0 first!
+	b.HitObjects = append(b.HitObjects,
+		objects.CreateObject([]string{"256", "192", "1000", "1", "2", "0:0:0:0:"}),
+		objects.CreateObject([]string{"256", "192", "1056", "1", "2", "0:0:0:0:"}),
+		objects.CreateObject([]string{"256", "192", "1112", "1", "2", "0:0:0:0:"}),
+	)
+	frames := []*rplpa.ReplayData{
+		{Time: 1029, KeyPressed: &rplpa.KeyPressed{RightClick: true}},
+		{Time: 10, KeyPressed: &rplpa.KeyPressed{}},
+		{Time: 52, KeyPressed: &rplpa.KeyPressed{Key2: true}},      // t=1091 (+35ms on note 1)
+		{Time: 10, KeyPressed: &rplpa.KeyPressed{}},
+		{Time: 36, KeyPressed: &rplpa.KeyPressed{RightClick: true}}, // t=1137 (+25ms on note 2)
+		{Time: 10, KeyPressed: &rplpa.KeyPressed{}},
+	}
+	p := NewTaikoPlayer(b, frames, "FIFO", difficulty.None)
+	for tm := 0.0; tm <= 1400.0; tm += 10.0 {
+		p.Update(tm)
+	}
+	if p.countMiss != 0 || p.count300 != 2 || p.count100 != 1 || p.maxCombo != 3 {
+		t.Fatalf("expected FIFO 300=2 100=1 Miss=0 MaxCombo=3, got 300=%d 100=%d Miss=%d MaxCombo=%d",
+			p.count300, p.count100, p.countMiss, p.maxCombo)
+	}
+}
+
+func TestTaikoDTHTHitWindowsBeatmapTime(t *testing.T) {
+	b := beatmap.NewBeatMap()
+	b.Mode = 1
+	b.Diff = difficulty.NewDifficulty(5, 5, 8, 5) // OD 8: great=26 -> 25.5ms beatmap time
+	b.HitObjects = append(b.HitObjects,
+		objects.CreateObject([]string{"256", "192", "1000", "1", "0", "0:0:0:0:"}),
+	)
+	// Hit 30ms late in beatmap time: must be Good (100) even with DT (NOT Great!).
+	frames := []*rplpa.ReplayData{
+		{Time: 1030, KeyPressed: &rplpa.KeyPressed{LeftClick: true}},
+		{Time: 20, KeyPressed: &rplpa.KeyPressed{}},
+	}
+	pDT := NewTaikoPlayer(b, frames, "DT", difficulty.DoubleTime)
+	for tm := 0.0; tm <= 1200.0; tm += 10.0 {
+		pDT.Update(tm)
+	}
+	if pDT.count100 != 1 || pDT.count300 != 0 {
+		t.Fatalf("DT must evaluate hit windows in beatmap time: want 100=1 300=0, got 100=%d 300=%d", pDT.count100, pDT.count300)
+	}
+
+	// Hit 24ms late in beatmap time: must be Great (300) even with HT!
+	framesHT := []*rplpa.ReplayData{
+		{Time: 1024, KeyPressed: &rplpa.KeyPressed{LeftClick: true}},
+		{Time: 20, KeyPressed: &rplpa.KeyPressed{}},
+	}
+	pHT := NewTaikoPlayer(b, framesHT, "HT", difficulty.HalfTime)
+	for tm := 0.0; tm <= 1200.0; tm += 10.0 {
+		pHT.Update(tm)
+	}
+	if pHT.count300 != 1 || pHT.count100 != 0 {
+		t.Fatalf("HT must evaluate hit windows in beatmap time: want 300=1 100=0, got 300=%d 100=%d", pHT.count300, pHT.count100)
+	}
+}
+
+func TestTaikoBigNoteDoubleHitReplacesPopup(t *testing.T) {
+	b := beatmap.NewBeatMap()
+	b.Mode = 1
+	b.Diff = difficulty.NewDifficulty(5, 5, 5, 5)
+	b.HitObjects = append(b.HitObjects, objects.CreateObject([]string{"256", "192", "1000", "1", "4", "0:0:0:0:"}))
+
+	frames := []*rplpa.ReplayData{
+		{Time: 1000, KeyPressed: &rplpa.KeyPressed{LeftClick: true}},
+		{Time: 10, KeyPressed: &rplpa.KeyPressed{LeftClick: true, Key1: true}},
+		{Time: 50, KeyPressed: &rplpa.KeyPressed{}},
+	}
+	p := NewTaikoPlayer(b, frames, "BigPopup", difficulty.None)
+	for tm := 0.0; tm <= 1200.0; tm += 10.0 {
+		p.Update(tm)
+	}
+	if len(p.popups) != 1 || p.popups[0].text != "300k" {
+		t.Fatalf("expected single upgraded 300k popup, got %+v", p.popups)
+	}
+}
+
+func TestTaikoScoreV2AndModMultipliers(t *testing.T) {
+	b := beatmap.NewBeatMap()
+	b.Mode = 1
+	b.Diff = difficulty.NewDifficulty(5, 5, 5, 5)
+	b.HitObjects = append(b.HitObjects,
+		objects.CreateObject([]string{"256", "192", "500", "1", "0", "0:0:0:0:"}),
+		objects.CreateObject([]string{"256", "192", "1000", "1", "2", "0:0:0:0:"}),
+	)
+
+	pV2 := NewTaikoPlayer(b, nil, "V2", difficulty.ScoreV2)
+	for tm := 0.0; tm <= 1300.0; tm += 10.0 {
+		pV2.Update(tm)
+	}
+	if pV2.score != 1000000 {
+		t.Fatalf("expected ScoreV2 SS score 1000000, got %d", pV2.score)
+	}
+
+	pHD := NewTaikoPlayer(b, nil, "HD", difficulty.Hidden)
+	pNM := NewTaikoPlayer(b, nil, "NM", difficulty.None)
+	for tm := 0.0; tm <= 1300.0; tm += 10.0 {
+		pHD.Update(tm)
+		pNM.Update(tm)
+	}
+	if pHD.score <= pNM.score {
+		t.Fatalf("expected HD score (%d) > NoMod score (%d)", pHD.score, pNM.score)
+	}
+}
+
+func TestPippidonStatePriority(t *testing.T) {
+	if got := pippidonState(true, true, 1.0); got != "pippidonfail" {
+		t.Fatalf("fail priority: got %q", got)
+	}
+	if got := pippidonState(false, true, 1.0); got != "pippidonkiai" {
+		t.Fatalf("kiai must beat clear: got %q", got)
+	}
+	if got := pippidonState(false, false, 0.85); got != "pippidonclear" {
+		t.Fatalf("clear state: got %q", got)
+	}
+	if got := pippidonState(false, false, 0.5); got != "pippidonidle" {
+		t.Fatalf("idle state: got %q", got)
+	}
+}
+
+func TestTaikoRelaxSwellAndPopupNoStack(t *testing.T) {
+	b := beatmap.NewBeatMap()
+	b.Mode = 1
+	b.Diff = difficulty.NewDifficulty(5, 5, 5, 5)
+	b.HitObjects = append(b.HitObjects,
+		objects.CreateObject([]string{"256", "192", "500", "1", "0", "0:0:0:0:"}),
+		objects.CreateObject([]string{"256", "192", "600", "1", "0", "0:0:0:0:"}),
+		objects.CreateObject([]string{"256", "192", "1000", "8", "0", "1300"}),
+	)
+
+	// Relax allows same-color hits on swell, and consecutive hits keep at most 1 active popup.
+	frames := []*rplpa.ReplayData{
+		{Time: 500, KeyPressed: &rplpa.KeyPressed{LeftClick: true}},
+		{Time: 20, KeyPressed: &rplpa.KeyPressed{}},
+		{Time: 80, KeyPressed: &rplpa.KeyPressed{LeftClick: true}}, // t=600
+		{Time: 20, KeyPressed: &rplpa.KeyPressed{}},
+		{Time: 400, KeyPressed: &rplpa.KeyPressed{LeftClick: true}}, // t=1020
+		{Time: 20, KeyPressed: &rplpa.KeyPressed{}},
+		{Time: 30, KeyPressed: &rplpa.KeyPressed{LeftClick: true}}, // t=1070
+		{Time: 20, KeyPressed: &rplpa.KeyPressed{}},
+		{Time: 30, KeyPressed: &rplpa.KeyPressed{LeftClick: true}}, // t=1120
+		{Time: 20, KeyPressed: &rplpa.KeyPressed{}},
+		{Time: 30, KeyPressed: &rplpa.KeyPressed{LeftClick: true}}, // t=1170
+		{Time: 20, KeyPressed: &rplpa.KeyPressed{}},
+	}
+	p := NewTaikoPlayer(b, frames, "RX", difficulty.Relax)
+	for tm := 0.0; tm <= 1400.0; tm += 10.0 {
+		p.Update(tm)
+	}
+	if len(p.popups) > 1 {
+		t.Fatalf("expected at most 1 active popup (no vertical ladder), got %d", len(p.popups))
+	}
+	if !p.notes[2].Judged || p.notes[2].Result != 300 {
+		t.Fatalf("expected Relax swell to complete with same-color hits, got Judged=%v Result=%d Hits=%d/%d",
+			p.notes[2].Judged, p.notes[2].Result, p.notes[2].Hits, p.notes[2].RequiredHits)
+	}
+}

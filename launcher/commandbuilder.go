@@ -170,6 +170,10 @@ func (b *builder) getArguments() (args []string) {
 
 	args = append(args, "-nodbcheck", "-noupdatecheck")
 
+	args = append(args, "-mode", strconv.Itoa(int(launcherConfig.CurrentGameMode)))
+
+
+
 	if b.config != "default" {
 		args = append(args, "-settings", b.config)
 	}

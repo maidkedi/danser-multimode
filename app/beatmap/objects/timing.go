@@ -143,6 +143,16 @@ func (tim *Timings) Update(time float64) {
 	tim.Current = tim.GetPointAt(time)
 }
 
+// Points returns all timing points (uninherited and inherited), sorted by time.
+func (tim *Timings) Points() []TimingPoint {
+	return tim.points
+}
+
+// OriginalPoints returns only the uninherited timing points, sorted by time.
+func (tim *Timings) OriginalPoints() []TimingPoint {
+	return tim.originalPoints
+}
+
 func (tim *Timings) GetDefault() TimingPoint {
 	return tim.defaultTimingPoint
 }

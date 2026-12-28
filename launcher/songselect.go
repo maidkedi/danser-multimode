@@ -105,9 +105,13 @@ type songSelectPopup struct {
 	preIndex, postIndex int
 	focusTheMap         bool
 
+	includeConverts bool
+
 	comboOpened bool
 	scrolling   bool
 }
+
+
 
 func newSongSelectPopup(bld *builder, beatmaps []*beatmap.BeatMap) *songSelectPopup {
 	mP := &songSelectPopup{
@@ -219,8 +223,21 @@ func (m *songSelectPopup) drawSongSelect() {
 			m.selectRandom()
 		}
 
+		if launcherConfig.CurrentGameMode != GameModeStandard {
+			imgui.TableNextRow()
+
+			imgui.TableNextColumn()
+
+			if imgui.Checkbox("Include Converts", &m.includeConverts) {
+				m.search()
+				m.focusTheMap = true
+			}
+		}
+
 		imgui.EndTable()
 	}
+
+
 
 	imgui.PopFont()
 
@@ -392,7 +409,9 @@ func (m *songSelectPopup) drawSongSelect() {
 				imgui.EndTable()
 			}
 
-			imgui.TextUnformatted(fmt.Sprintf("%s // %s", b.bMaps[0].Artist, b.bMaps[0].Creator))
+			imgui.TextUnformatted(fmt.Sprintf("%s // %s %s", b.bMaps[0].Artist, b.bMaps[0].Creator, gameModeTag(b.bMaps[0].Mode)))
+
+
 
 			imgui.PushFont(Font, 20)
 
@@ -447,6 +466,40 @@ func (m *songSelectPopup) drawSongSelect() {
 	imgui.EndChild()
 
 	imgui.WindowDrawList().AddLine(csPos, csPos.Add(vec2(imgui.ContentRegionAvail().X, 0)), packColor(*imgui.StyleColorVec4(imgui.ColSeparator)))
+}
+
+// maniaTooltipKeyCount estimates the mania key count (columns) of a beatmap,
+// matching osu!stable's Standard -> Mania convert key count rule for Mode == 0.
+func maniaTooltipKeyCount(bMap *beatmap.BeatMap) int {
+	if bMap.Mode == 3 {
+		keys := int(math.Round(bMap.Diff.GetBaseCS()))
+		return mutils.Clamp(keys, 1, 18)
+	}
+
+	total := bMap.Circles + bMap.Sliders + bMap.Spinners
+	pct := 0.0
+	if total > 0 {
+		pct = float64(bMap.Sliders+bMap.Spinners) / float64(total)
+	}
+	cs := math.Round(bMap.Diff.GetBaseCS())
+	od := math.Round(bMap.Diff.GetBaseOD())
+
+	switch {
+	case pct < 0.2:
+		return 7
+	case pct < 0.3 || cs >= 5:
+		if od > 5 {
+			return 7
+		}
+		return 6
+	case pct > 0.6:
+		if od > 4 {
+			return 5
+		}
+		return 4
+	default:
+		return mutils.Clamp(int(od)+1, 4, 7)
+	}
 }
 
 func (m *songSelectPopup) showMapTooltip(bMap *beatmap.BeatMap) {
@@ -520,25 +573,33 @@ func (m *songSelectPopup) showMapTooltip(bMap *beatmap.BeatMap) {
 			textColumn(fmt.Sprintf(text2, args...))
 		}
 
-		tRow("Stars: ", sR)
+		tRow("Stars: ", "%s", sR)
 		tRow("", "")
 
 		tRow("Objects: ", "%d", bMap.Circles+bMap.Sliders+bMap.Spinners)
-		tRow("AR: ", mutils.FormatWOZeros(bMap.Diff.GetAR(), 2))
+		tRow("AR: ", "%s", mutils.FormatWOZeros(bMap.Diff.GetAR(), 2))
 
 		tRow("Circles: ", "%d", bMap.Circles)
-		tRow("OD: ", mutils.FormatWOZeros(bMap.Diff.GetOD(), 2))
+		tRow("OD: ", "%s", mutils.FormatWOZeros(bMap.Diff.GetOD(), 2))
 
 		tRow("Sliders: ", "%d", bMap.Sliders)
-		tRow("CS: ", mutils.FormatWOZeros(bMap.Diff.GetCS(), 2))
+
+		switch {
+		case bMap.Mode == 3 || launcherConfig.CurrentGameMode == GameModeMania:
+			tRow("Keys: ", "%dK", maniaTooltipKeyCount(bMap))
+		case bMap.Mode == 1:
+			tRow("", "") // Taiko: CS is not relevant, OD / HP are shown below
+		default:
+			tRow("CS: ", "%s", mutils.FormatWOZeros(bMap.Diff.GetCS(), 2))
+		}
 
 		tRow("Spinners: ", "%d", bMap.Spinners)
-		tRow("HP: ", mutils.FormatWOZeros(bMap.Diff.GetHP(), 2))
+		tRow("HP: ", "%s", mutils.FormatWOZeros(bMap.Diff.GetHP(), 2))
 
-		tRow("BPM: ", bpm)
+		tRow("BPM: ", "%s", bpm)
 		tRow("", "")
 
-		tRow("Length: ", util.FormatSeconds(bMap.Length/1000))
+		tRow("Length: ", "%s", util.FormatSeconds(bMap.Length/1000))
 		tRow("", "")
 
 		imgui.EndTable()
@@ -571,16 +632,25 @@ func (m *songSelectPopup) selectNewest() {
 		return
 	}
 
-	lastTimeStamp := m.beatmaps[0].bMap.TimeAdded
-	selectMap := m.beatmaps[0].bMap
+	var lastTimeStamp int64
+	var selectMap *beatmap.BeatMap
 
 	for _, bMap := range m.beatmaps {
+		if bMap.bMap.Mode != int64(launcherConfig.CurrentGameMode) &&
+			!(m.includeConverts && launcherConfig.CurrentGameMode != GameModeStandard && bMap.bMap.Mode == 0) {
+			continue
+		}
+
 		tStamp := max(bMap.bMap.TimeAdded, bMap.bMap.LastModified)
 
-		if tStamp > lastTimeStamp {
+		if selectMap == nil || tStamp > lastTimeStamp {
 			lastTimeStamp = tStamp
 			selectMap = bMap.bMap
 		}
+	}
+
+	if selectMap == nil {
+		return
 	}
 
 	m.bld.setMap(selectMap)
@@ -637,8 +707,15 @@ func (m *songSelectPopup) search() {
 
 	foundMaps := make([]*beatmap.BeatMap, 0, len(m.beatmaps))
 
+
+
 	for _, b := range m.beatmaps {
 		if sString != "" && !strings.Contains(b.name, sString) {
+			continue
+		}
+
+		if b.bMap.Mode != int64(launcherConfig.CurrentGameMode) &&
+			!(m.includeConverts && launcherConfig.CurrentGameMode != GameModeStandard && b.bMap.Mode == 0) {
 			continue
 		}
 

@@ -105,6 +105,51 @@ func (m PMode) String() string {
 
 var pModes = []PMode{Watch, Record, Screenshot}
 
+type GameMode int
+
+const (
+	GameModeStandard GameMode = iota
+	GameModeTaiko
+	GameModeCatch
+	GameModeMania
+)
+
+func (m GameMode) String() string {
+	switch m {
+	case GameModeStandard:
+		return "Standard"
+	case GameModeTaiko:
+		return "Taiko"
+	case GameModeCatch:
+		return "Catch"
+	case GameModeMania:
+		return "Mania"
+	}
+
+	return ""
+}
+
+func gameModeTag(mode int64) string {
+	switch GameMode(mode) {
+	case GameModeTaiko:
+		return "[TAIKO]"
+	case GameModeCatch:
+		return "[CATCH]"
+	case GameModeMania:
+		return "[MANIA]"
+	default:
+		return "[STD]"
+	}
+}
+
+var gameModes = []GameMode{GameModeStandard, GameModeTaiko, GameModeCatch, GameModeMania}
+
+func setGameModeFromReplay(rp *rplpa.Replay) {
+	if m := GameMode(rp.PlayMode); m >= GameModeStandard && m <= GameModeMania {
+		launcherConfig.CurrentGameMode = m
+	}
+}
+
 type ConfigMode int
 
 const (
@@ -733,8 +778,37 @@ func (l *launcher) drawMain() {
 			imgui.EndCombo()
 		}
 
+		imgui.TableNextRow()
+
+		imgui.TableNextColumn()
+
+		imgui.AlignTextToFramePadding()
+		imgui.TextUnformatted("Game Mode:")
+
+		imgui.TableNextColumn()
+
+		imgui.SetNextItemWidth(-1)
+
+		if imgui.BeginCombo("##gamemode", launcherConfig.CurrentGameMode.String()) {
+			for _, m := range gameModes {
+				if imgui.SelectableBoolV(m.String(), launcherConfig.CurrentGameMode == m, 0, vzero()) {
+					launcherConfig.CurrentGameMode = m
+					saveLauncherConfig()
+
+					if l.selectWindow != nil {
+						l.selectWindow.search()
+						l.selectWindow.focusTheMap = true
+					}
+				}
+			}
+
+			imgui.EndCombo()
+		}
+
 		imgui.EndTable()
 	}
+
+
 
 	l.drawConfigPanel()
 
@@ -773,7 +847,7 @@ func (l *launcher) drawMain() {
 				mapText = "Do you want to load new beatmap sets?"
 			}
 
-			reload = showMessage(mQuestion, "Changes in osu!'s Song directory have been detected.\n\n"+mapText)
+			reload = showMessage(mQuestion, "Changes in osu!'s Song directory have been detected.\n\n%s", mapText)
 		}
 
 		l.beatmapDirUpdated = false
@@ -929,14 +1003,18 @@ func (l *launcher) selectReplay() {
 	imgui.PopFont()
 }
 
+
+
 func (l *launcher) trySelectReplayFromPath(p string) {
 	replay, err := l.loadReplay(p)
 
 	if err != nil {
 		e := []rune(err.Error())
-		showMessage(mError, string(unicode.ToUpper(e[0]))+string(e[1:]))
+		showMessage(mError, "%s", string(unicode.ToUpper(e[0]))+string(e[1:]))
 		return
 	}
+
+	setGameModeFromReplay(replay.parsedReplay)
 
 	l.trySelectReplay(replay)
 }
@@ -963,7 +1041,11 @@ func (l *launcher) trySelectReplaysFromPaths(p []string) {
 		showMessage(mError, "There were errors opening replays:\n%s", errorCollection)
 	}
 
+
+
 	if replays != nil && len(replays) > 0 {
+		setGameModeFromReplay(replays[0].parsedReplay)
+
 		found := false
 
 		for _, replay := range replays {
@@ -1006,6 +1088,7 @@ func (l *launcher) trySelectReplaysFromPaths(p []string) {
 func (l *launcher) trySelectReplay(replay *knockoutReplay) {
 	for _, bMap := range l.beatmaps {
 		if strings.ToLower(bMap.MD5) == strings.ToLower(replay.parsedReplay.BeatmapMD5) {
+			setGameModeFromReplay(replay.parsedReplay)
 			launcherConfig.CurrentMode = Replay
 			l.bld.replayPath = replay.path
 			l.bld.setMap(bMap)
@@ -1087,8 +1170,8 @@ func (l *launcher) loadReplay(p string) (*knockoutReplay, error) {
 		return nil, fmt.Errorf("failed to parse replay: %s", err)
 	}
 
-	if replay.PlayMode != 0 {
-		return nil, errors.New("only osu!standard mode is supported")
+	if replay.PlayMode > 3 {
+		return nil, errors.New("unsupported osu! game mode")
 	}
 
 	if replay.ReplayData == nil || len(replay.ReplayData) < 2 {
@@ -1607,7 +1690,7 @@ func (l *launcher) cloneConfig(toClone, name string) {
 	cConfig, err := l.loadConfig(toClone)
 
 	if err != nil {
-		showMessage(mError, err.Error())
+		showMessage(mError, "%s", err.Error())
 		return
 	}
 
@@ -1622,7 +1705,7 @@ func (l *launcher) renameConfig(toRename, name string) {
 	cConfig, err := l.loadConfig(toRename)
 
 	if err != nil {
-		showMessage(mError, err.Error())
+		showMessage(mError, "%s", err.Error())
 		return
 	}
 

@@ -35,51 +35,22 @@ func (m *modPopup) drawModMenu() {
 	handleDragScroll()
 	imgui.PushStyleVarVec2(imgui.StyleVarCellPadding, vec2(10, 10))
 
-	if imgui.BeginTable("mfa", 6) {
-		m.drawRow("Reduction:", func() {
-			m.modCheckbox(difficulty.Easy, difficulty.None)
+	cols := int32(6)
+	if launcherConfig.CurrentGameMode == GameModeMania {
+		cols = 7
+	}
 
-			m.modCheckbox(difficulty.NoFail, difficulty.None)
-
-			m.modCheckboxMulti(difficulty.HalfTime, difficulty.Daycore, difficulty.None)
-		})
-
-		m.drawRow("Increase:", func() {
-			m.modCheckbox(difficulty.HardRock, difficulty.None)
-
-			m.modCheckboxMulti(difficulty.SuddenDeath, difficulty.Perfect, difficulty.None)
-
-			m.modCheckboxMulti(difficulty.DoubleTime, difficulty.Nightcore, difficulty.None)
-
-			m.modCheckbox(difficulty.Hidden, difficulty.None)
-
-			m.modCheckbox(difficulty.Flashlight, difficulty.None)
-		})
-
-		m.drawRow("Special:", func() {
-
-			m.modCheckbox(difficulty.Relax, difficulty.None)
-
-			m.modCheckbox(difficulty.Relax2, difficulty.None)
-
-			m.modCheckbox(difficulty.SpunOut, difficulty.None)
-
-			m.modCheckbox(difficulty.DifficultyAdjust, difficulty.None)
-
-			m.modCheckbox(difficulty.Mirror, difficulty.None)
-		})
-
-		m.drawRow("Conversion:", func() {
-			m.modCheckbox(difficulty.ScoreV2, difficulty.None)
-
-			m.modCheckbox(difficulty.Lazer, difficulty.None)
-
-			m.modCheckbox(difficulty.Classic, difficulty.Lazer)
-		})
-
-		m.drawRow("Fun:", func() {
-			m.modCheckbox(difficulty.Traceable, difficulty.None)
-		})
+	if imgui.BeginTable("mfa", cols) {
+		switch launcherConfig.CurrentGameMode {
+		case GameModeTaiko:
+			m.drawNonStdRows()
+		case GameModeCatch:
+			m.drawNonStdRows()
+		case GameModeMania:
+			m.drawManiaRows()
+		default:
+			m.drawStandardRows()
+		}
 
 		imgui.EndTable()
 	}
@@ -102,6 +73,138 @@ func (m *modPopup) drawModMenu() {
 	imgui.PopStyleVar()
 
 	m.drawModSettings()
+}
+
+func (m *modPopup) drawStandardRows() {
+	m.drawRow("Reduction:", func() {
+		m.modCheckbox(difficulty.Easy, difficulty.None)
+
+		m.modCheckbox(difficulty.NoFail, difficulty.None)
+
+		m.modCheckboxMulti(difficulty.HalfTime, difficulty.Daycore, difficulty.None)
+	})
+
+	m.drawRow("Increase:", func() {
+		m.modCheckbox(difficulty.HardRock, difficulty.None)
+
+		m.modCheckboxMulti(difficulty.SuddenDeath, difficulty.Perfect, difficulty.None)
+
+		m.modCheckboxMulti(difficulty.DoubleTime, difficulty.Nightcore, difficulty.None)
+
+		m.modCheckbox(difficulty.Hidden, difficulty.None)
+
+		m.modCheckbox(difficulty.Flashlight, difficulty.None)
+	})
+
+	m.drawRow("Special:", func() {
+
+		m.modCheckbox(difficulty.Relax, difficulty.None)
+
+		m.modCheckbox(difficulty.Relax2, difficulty.None)
+
+		m.modCheckbox(difficulty.SpunOut, difficulty.None)
+
+		m.modCheckbox(difficulty.DifficultyAdjust, difficulty.None)
+
+		m.modCheckbox(difficulty.Mirror, difficulty.None)
+	})
+
+	m.drawRow("Conversion:", func() {
+		m.modCheckbox(difficulty.ScoreV2, difficulty.None)
+
+		m.modCheckbox(difficulty.Lazer, difficulty.None)
+
+		m.modCheckbox(difficulty.Classic, difficulty.Lazer)
+	})
+
+	m.drawRow("Fun:", func() {
+		m.modCheckbox(difficulty.Traceable, difficulty.None)
+	})
+}
+
+// drawNonStdRows draws the mod rows valid for Taiko and Catch modes.
+// Std-only mods like SpunOut, Autopilot and TouchDevice are hidden.
+func (m *modPopup) drawNonStdRows() {
+	m.drawRow("Reduction:", func() {
+		m.modCheckbox(difficulty.Easy, difficulty.None)
+
+		m.modCheckbox(difficulty.NoFail, difficulty.None)
+
+		m.modCheckbox(difficulty.HalfTime, difficulty.None)
+	})
+
+	m.drawRow("Increase:", func() {
+		m.modCheckbox(difficulty.HardRock, difficulty.None)
+
+		m.modCheckboxMulti(difficulty.SuddenDeath, difficulty.Perfect, difficulty.None)
+
+		m.modCheckboxMulti(difficulty.DoubleTime, difficulty.Nightcore, difficulty.None)
+
+		m.modCheckbox(difficulty.Hidden, difficulty.None)
+
+		m.modCheckbox(difficulty.Flashlight, difficulty.None)
+	})
+
+	m.drawRow("Special:", func() {
+		m.modCheckbox(difficulty.Relax, difficulty.None)
+
+		m.modCheckbox(difficulty.Autoplay, difficulty.None)
+	})
+
+	m.drawRow("Conversion:", func() {
+		m.modCheckbox(difficulty.ScoreV2, difficulty.None)
+	})
+}
+
+// drawManiaRows draws the mod rows valid for osu!mania.
+func (m *modPopup) drawManiaRows() {
+	m.drawRow("Reduction:", func() {
+		m.modCheckbox(difficulty.Easy, difficulty.None)
+
+		m.modCheckbox(difficulty.NoFail, difficulty.None)
+
+		m.modCheckbox(difficulty.HalfTime, difficulty.None)
+	})
+
+	m.drawRow("Increase:", func() {
+		m.modCheckbox(difficulty.HardRock, difficulty.None)
+
+		m.modCheckboxMulti(difficulty.SuddenDeath, difficulty.Perfect, difficulty.None)
+
+		m.modCheckboxMulti(difficulty.DoubleTime, difficulty.Nightcore, difficulty.None)
+
+		m.modCheckbox(difficulty.Hidden, difficulty.None)
+
+		m.modCheckbox(difficulty.FadeIn, difficulty.None)
+
+		m.modCheckbox(difficulty.Flashlight, difficulty.None)
+	})
+
+	m.drawRow("Special:", func() {
+		m.modCheckbox(difficulty.Autoplay, difficulty.None)
+
+		m.modCheckbox(difficulty.Mirror, difficulty.None)
+
+		m.modCheckbox(difficulty.Random, difficulty.None)
+	})
+
+	m.drawRow("Keys:", func() {
+		m.modCheckbox(difficulty.Key4, difficulty.None)
+
+		m.modCheckbox(difficulty.Key5, difficulty.None)
+
+		m.modCheckbox(difficulty.Key6, difficulty.None)
+
+		m.modCheckbox(difficulty.Key7, difficulty.None)
+
+		m.modCheckbox(difficulty.Key8, difficulty.None)
+
+		m.modCheckbox(difficulty.Key9, difficulty.None)
+	})
+
+	m.drawRow("Conversion:", func() {
+		m.modCheckbox(difficulty.ScoreV2, difficulty.None)
+	})
 }
 
 func (m *modPopup) drawModSettings() {
@@ -287,10 +390,7 @@ func (m *modPopup) modCheckbox(mod, required difficulty.Modifier) (ret bool) {
 
 	preLazer := m.bld.diff.CheckModActive(difficulty.Lazer)
 
-	incompat := mod.GetStableIncompatibleMods()
-	if preLazer {
-		incompat = mod.GetLazerIncompatibleMods()
-	}
+	incompat := modeIncompatibleMods(mod, launcherConfig.CurrentGameMode, preLazer)
 
 	req := required == difficulty.None || m.bld.diff.CheckModActive(required)
 
@@ -376,4 +476,43 @@ func (m *modPopup) modCheckboxMulti(mod1, mod2, required difficulty.Modifier) {
 	} else {
 		m.modCheckbox(mod2, required)
 	}
+}
+
+const maniaKeyMods = difficulty.Key1 | difficulty.Key2 | difficulty.Key3 |
+	difficulty.Key4 | difficulty.Key5 | difficulty.Key6 |
+	difficulty.Key7 | difficulty.Key8 | difficulty.Key9
+
+// modeIncompatibleMods returns the full set of mods incompatible with mod
+// for the active gameMode (extending difficulty.Modifier's base rules with
+// Mania key-count mutual exclusion, Mania Mirror/Random conflict, and Autoplay
+// vs fail-mod rules).
+func modeIncompatibleMods(mod difficulty.Modifier, gameMode GameMode, lazer bool) difficulty.Modifier {
+	incompat := mod.GetStableIncompatibleMods()
+	if lazer {
+		incompat = mod.GetLazerIncompatibleMods()
+	}
+
+	if mod == difficulty.Autoplay {
+		incompat |= difficulty.NoFail | difficulty.SuddenDeath | difficulty.Perfect
+	} else if mod&(difficulty.NoFail|difficulty.SuddenDeath|difficulty.Perfect) != 0 {
+		incompat |= difficulty.Autoplay
+	}
+
+	if gameMode == GameModeMania {
+		if mod&maniaKeyMods != 0 {
+			incompat |= maniaKeyMods &^ mod
+		}
+		switch mod {
+		case difficulty.Mirror:
+			// In osu!mania, Mirror flips columns (compatible with HR, conflicts with Random).
+			incompat &^= difficulty.HardRock
+			incompat |= difficulty.Random
+		case difficulty.HardRock:
+			incompat &^= difficulty.Mirror
+		case difficulty.Random:
+			incompat |= difficulty.Mirror
+		}
+	}
+
+	return incompat
 }

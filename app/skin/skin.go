@@ -3,11 +3,17 @@ package skin
 import (
 	"fmt"
 	"log"
+	"math"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+
+	"github.com/go-gl/gl/v3.3-core/gl"
+	"golang.org/x/image/draw"
 
 	"github.com/wieku/danser-go/app/settings"
 	"github.com/wieku/danser-go/framework/assets"
@@ -41,10 +47,15 @@ const (
 )
 
 const defaultName = "default"
+const osuDefaultName = "osu-default"
+const defaultMaxTextureSize = 16384
+
+var maxTextureSize atomic.Int32
 
 var fontLock = &sync.Mutex{}
 var soundLock = &sync.Mutex{}
 var textureLock = &sync.Mutex{}
+var animationLock = &sync.Mutex{}
 
 var atlas *texture.TextureAtlas
 
@@ -71,6 +82,7 @@ var info *SkinInfo
 func loadDefault() {
 	CurrentSkin = defaultName
 	FallbackSkin = defaultName
+	skinPathCache = nil
 
 	var err error
 	info, err = LoadInfo(filepath.Join("assets", "default-skin", "skin.ini"), true)
@@ -78,6 +90,19 @@ func loadDefault() {
 	if err != nil {
 		log.Println("SkinManager: Default skin is corrupted! Please don't manipulate game's assets!")
 		panic(err)
+	}
+}
+
+func loadOsuDefault(fallbackName string) {
+	CurrentSkin = osuDefaultName
+	FallbackSkin = fallbackName
+	skinPathCache = nil
+
+	var err error
+	info, err = LoadInfo(filepath.Join("assets", "osu-default-skin", "skin.ini"), true)
+	if err != nil {
+		log.Println("SkinManager: osu-default skin.ini failed to load, using defaults:", err)
+		info = newDefaultInfo()
 	}
 }
 
@@ -90,7 +115,7 @@ func checkInit() {
 
 	log.Println(fmt.Sprintf("SkinManager: Skin \"%s\" loaded.", CurrentSkin))
 
-	if FallbackSkin != CurrentSkin && FallbackSkin != defaultName {
+	if FallbackSkin != CurrentSkin && FallbackSkin != defaultName && FallbackSkin != osuDefaultName {
 		log.Println("SkinManager: Loading fallback skin:", FallbackSkin)
 
 		var err error
@@ -102,6 +127,8 @@ func checkInit() {
 		} else {
 			log.Println(fmt.Sprintf("SkinManager: Fallback skin \"%s\" loaded.", FallbackSkin))
 		}
+	} else if FallbackSkin == osuDefaultName && FallbackSkin != CurrentSkin {
+		log.Println("SkinManager: Fallback skin \"osu-default\" loaded.")
 	}
 }
 
@@ -111,6 +138,11 @@ func tryLoadSkin(name, fallbackName string) {
 
 	if name == defaultName {
 		loadDefault()
+		return
+	}
+
+	if name == osuDefaultName {
+		loadOsuDefault(fallbackName)
 		return
 	}
 
@@ -168,10 +200,50 @@ func GetFont(name string) *font.Font {
 		return nil
 	}
 
+	return loadFontLocked(name, prefix, overlap, name == defaultName)
+}
+
+func GetFontDirect(prefix string) *font.Font {
+	if prefix == "" {
+		return nil
+	}
+
+	checkInit()
+
+	fontLock.Lock()
+	defer fontLock.Unlock()
+
+	cacheKey := "direct:" + prefix
+	if fnt, exists := fontCache[cacheKey]; exists {
+		return fnt
+	}
+
+	overlap := 0.0
+	switch prefix {
+	case "score":
+		overlap = info.ScoreOverlap
+	case "combo":
+		overlap = info.ComboOverlap
+	}
+
+	return loadFontLocked(cacheKey, prefix, overlap, false)
+}
+
+func loadFontLocked(cacheKey, prefix string, overlap float64, allowNoDigits bool) *font.Font {
 	chars := make(map[rune]*texture.TextureRegion)
 
+	hasDigits := false
 	for i := '0'; i <= '9'; i++ {
-		chars[i] = GetTexture(prefix + "-" + string(i))
+		tex := GetTexture(prefix + "-" + string(i))
+		if tex != nil {
+			hasDigits = true
+		}
+		chars[i] = tex
+	}
+
+	if !allowNoDigits && !hasDigits {
+		fontCache[cacheKey] = nil
+		return nil
 	}
 
 	chars[','] = GetTexture(prefix + "-comma")
@@ -181,7 +253,7 @@ func GetFont(name string) *font.Font {
 
 	fnt := font.LoadTextureFontMap2(chars, overlap)
 
-	fontCache[name] = fnt
+	fontCache[cacheKey] = fnt
 
 	return fnt
 }
@@ -202,8 +274,18 @@ func GetTextureSource(name string, source Source) (region *texture.TextureRegion
 	return
 }
 
+func normalizeTextureName(name string) string {
+	n := strings.ReplaceAll(strings.TrimSpace(name), "\\", "/")
+	if len(n) >= 4 && strings.EqualFold(n[len(n)-4:], ".png") {
+		n = n[:len(n)-4]
+	}
+	return n
+}
+
 func getTextureSource(name string, source Source) *texture.TextureRegion {
 	checkInit()
+
+	name = normalizeTextureName(name)
 
 	textureLock.Lock()
 	defer textureLock.Unlock()
@@ -269,14 +351,20 @@ func getTextureSource(name string, source Source) *texture.TextureRegion {
 }
 
 func GetFrames(name string, useDash bool) []*texture.TextureRegion {
-	if rg, exists := animationCache[name]; exists {
-		return rg
-	}
+	name = normalizeTextureName(name)
 
 	dash := ""
 	if useDash {
 		dash = "-"
 	}
+	cacheKey := name + "|" + dash
+
+	animationLock.Lock()
+	if rg, exists := animationCache[cacheKey]; exists {
+		animationLock.Unlock()
+		return rg
+	}
+	animationLock.Unlock()
 
 	textures := make([]*texture.TextureRegion, 0)
 
@@ -294,7 +382,9 @@ func GetFrames(name string, useDash bool) []*texture.TextureRegion {
 		textures = append(textures, spTexture)
 	}
 
-	animationCache[name] = textures
+	animationLock.Lock()
+	animationCache[cacheKey] = textures
+	animationLock.Unlock()
 
 	return textures
 }
@@ -339,6 +429,14 @@ func GetSourceFromTexture(rg *texture.TextureRegion) Source {
 }
 
 func checkAtlas() {
+	if maxTextureSize.Load() <= 0 {
+		var siz int32
+		gl.GetIntegerv(gl.MAX_TEXTURE_SIZE, &siz)
+		if siz > 0 {
+			maxTextureSize.Store(siz)
+		}
+	}
+
 	if atlas == nil {
 		mipmaps := 0
 		if settings.RECORD {
@@ -350,18 +448,95 @@ func checkAtlas() {
 	}
 }
 
+func getMaxTextureSize() int {
+	if siz := int(maxTextureSize.Load()); siz > 0 {
+		return siz
+	}
+	return defaultMaxTextureSize
+}
+
+func clampPixmapForTexture(img *texture.Pixmap, maxSize int, div float32) (*texture.Pixmap, float32, float32) {
+	if img == nil {
+		return nil, 0, 0
+	}
+
+	if div <= 0 {
+		div = 1
+	}
+
+	origW, origH := img.Width, img.Height
+	if maxSize <= 0 || (origW <= maxSize && origH <= maxSize) {
+		return img, float32(origW) / div, float32(origH) / div
+	}
+
+	if origW <= maxSize && origH > maxSize && origH >= origW*4 {
+		cropped := texture.NewPixMapC(origW, maxSize, img.Components)
+		rowBytes := origW * img.Components
+		copy(cropped.Data, img.Data[:maxSize*rowBytes])
+		img.Dispose()
+		return cropped, float32(origW) / div, float32(maxSize) / div
+	}
+
+	maxDim := origW
+	if origH > maxDim {
+		maxDim = origH
+	}
+
+	scale := float64(maxSize) / float64(maxDim)
+	newW := int(math.Max(1, math.Round(float64(origW)*scale)))
+	newH := int(math.Max(1, math.Round(float64(origH)*scale)))
+	if newW > maxSize {
+		newW = maxSize
+	}
+	if newH > maxSize {
+		newH = maxSize
+	}
+
+	scaled := texture.NewPixMapC(newW, newH, img.Components)
+	if img.Components == 4 {
+		srcRGBA := img.RGBA()
+		dstRGBA := scaled.RGBA()
+		draw.BiLinear.Scale(dstRGBA, dstRGBA.Rect, srcRGBA, srcRGBA.Rect, draw.Src, nil)
+	} else {
+		for y := 0; y < newH; y++ {
+			sy := y * origH / newH
+			for x := 0; x < newW; x++ {
+				sx := x * origW / newW
+				srcOff := (sy*origW + sx) * img.Components
+				dstOff := (y*newW + x) * img.Components
+				copy(scaled.Data[dstOff:dstOff+img.Components], img.Data[srcOff:srcOff+img.Components])
+			}
+		}
+	}
+
+	img.Dispose()
+	return scaled, float32(origW) / div, float32(origH) / div
+}
+
 func getPixmap(name string, source Source) (*texture.Pixmap, error) {
 	if source == LOCAL {
 		return assets.GetPixmap(filepath.Join("assets", "default-skin", name))
+	}
+
+	if (source == SKIN && CurrentSkin == osuDefaultName) || (source == FALLBACK && FallbackSkin == osuDefaultName) {
+		return assets.GetPixmap(filepath.Join("assets", "osu-default-skin", name))
 	}
 
 	var path string
 	var err error
 
 	if source == SKIN {
+		if skinPathCache == nil {
+			return nil, os.ErrNotExist
+		}
 		path, err = skinPathCache.GetFile(name)
 	} else if source == FALLBACK {
+		if fallbackPathCache == nil {
+			return nil, os.ErrNotExist
+		}
 		path, err = fallbackPathCache.GetFile(name)
+	} else {
+		return nil, os.ErrNotExist
 	}
 
 	if err != nil {
@@ -378,24 +553,34 @@ func loadTexture(name string, source Source) *texture.TextureRegion {
 
 	var region *texture.TextureRegion
 
+	div := float32(1)
 	image, err := getPixmap(x2Name, source)
 	if err != nil {
 		image, err = getPixmap(name, source)
-		if err == nil {
-			region = &texture.TextureRegion{}
-			region.Width = float32(image.Width)
-			region.Height = float32(image.Height)
-		}
 	} else {
-		region = &texture.TextureRegion{}
-		region.Width = float32(image.Width / 2)
-		region.Height = float32(image.Height / 2)
+		div = 2
+	}
+
+	if err == nil && image != nil {
+		var regW, regH float32
+		image, regW, regH = clampPixmapForTexture(image, getMaxTextureSize(), div)
+		region = &texture.TextureRegion{
+			Width:  regW,
+			Height: regH,
+		}
 	}
 
 	if region != nil {
 		// Upload this texture in GL thread
 		upload := func() {
 			checkAtlas()
+
+			if realMax := getMaxTextureSize(); image.Width > realMax || image.Height > realMax {
+				var regW, regH float32
+				image, regW, regH = clampPixmapForTexture(image, realMax, div)
+				region.Width = regW
+				region.Height = regH
+			}
 
 			var rg *texture.TextureRegion
 
@@ -442,6 +627,8 @@ func loadTexture(name string, source Source) *texture.TextureRegion {
 func GetSample(name string) *bass.Sample {
 	checkInit()
 
+	name = strings.ReplaceAll(strings.TrimSpace(name), "\\", "/")
+
 	soundLock.Lock()
 	defer soundLock.Unlock()
 
@@ -478,12 +665,27 @@ func getSample(name string, source Source) *bass.Sample {
 		return bass.NewSampleData(data)
 	}
 
+	if (source == SKIN && CurrentSkin == osuDefaultName) || (source == FALLBACK && FallbackSkin == osuDefaultName) {
+		data, err := assets.GetBytes(filepath.Join("assets", "osu-default-skin", name))
+		if err != nil {
+			return nil
+		}
+
+		return bass.NewSampleData(data)
+	}
+
 	var path string
 	var err error
 
 	if source == SKIN {
+		if skinPathCache == nil {
+			return nil
+		}
 		path, err = skinPathCache.GetFile(name)
 	} else if source == FALLBACK {
+		if fallbackPathCache == nil {
+			return nil
+		}
 		path, err = fallbackPathCache.GetFile(name)
 	}
 

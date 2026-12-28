@@ -2,7 +2,12 @@ package play
 
 import (
 	"fmt"
+	"time"
+
+	"github.com/wieku/danser-go/app/beatmap"
+	"github.com/wieku/danser-go/app/beatmap/difficulty"
 	"github.com/wieku/danser-go/app/graphics"
+	"github.com/wieku/danser-go/app/rulesets/multimode"
 	"github.com/wieku/danser-go/app/rulesets/osu"
 	"github.com/wieku/danser-go/app/settings"
 	"github.com/wieku/danser-go/app/skin"
@@ -60,21 +65,148 @@ type RankingPanel struct {
 	hpGraph        []vector.Vector2d
 	stats          []string
 	perfect        *sprite.Sprite
+
+	// modFallbacks holds text labels for mods whose selection-mod icon is
+	// missing from the active skin (e.g. mirror / fadein / random).
+	modFallbacks []modFallbackLabel
+}
+
+type modFallbackLabel struct {
+	x, y  float64
+	label string
+}
+
+// rankingData carries everything the results screen needs, so the same layout
+// can be rendered for osu!standard and for the Taiko/Catch/Mania modes.
+type rankingData struct {
+	Mode    int64
+	Score   int64
+	Combo   int64
+
+	Count300  int64
+	Count100  int64
+	Count50   int64
+	CountGeki int64
+	CountKatu int64
+	CountMiss int64
+
+	Accuracy float64
+	PPTotal  float64
+
+	GradeTex     string
+	PerfectCombo bool
+
+	PlayerName string
+	ScoreTime  time.Time
+	Mods       difficulty.Modifier
+
+	MaxTicks     int64
+	CountSB      int64
+	SliderEnd    int64
+	MaxSliderEnd int64
+
+	ShowSliderStats bool
 }
 
 func NewRankingPanel(cursor *graphics.Cursor, ruleset *osu.OsuRuleSet, hitError *HitErrorMeter, hpGraph []vector.Vector2d) *RankingPanel {
+	score := ruleset.GetScore(cursor)
+
+	panel := newRankingPanel(rankingData{
+		Score:          int64(score.Score),
+		Combo:          int64(score.Combo),
+		Count300:       int64(score.Count300),
+		Count100:       int64(score.Count100),
+		Count50:        int64(score.Count50),
+		CountGeki:      int64(score.CountGeki),
+		CountKatu:      int64(score.CountKatu),
+		CountMiss:      int64(score.CountMiss),
+		Accuracy:       score.Accuracy,
+		PPTotal:        score.PP.Total,
+		GradeTex:       score.Grade.TextureName(),
+		PerfectCombo:   score.PerfectCombo,
+		PlayerName:     cursor.Name,
+		ScoreTime:      cursor.ScoreTime,
+		Mods:           ruleset.GetBeatMap().Diff.Mods,
+		MaxTicks:       int64(score.MaxTicks),
+		CountSB:        int64(score.CountSB),
+		SliderEnd:      int64(score.SliderEnd),
+		MaxSliderEnd:   int64(score.MaxSliderEnd),
+		ShowSliderStats: true,
+	}, ruleset.GetBeatMap(), hitError, hpGraph)
+
+	panel.ruleset = ruleset
+
+	return panel
+}
+
+// NewMultiModeRankingPanel renders the exact osu!standard results screen for the
+// Taiko, Catch and Mania modes from a multimode.HUDState snapshot. panel.ruleset
+// stays nil, so nothing in the panel may rely on it.
+func NewMultiModeRankingPanel(hud multimode.HUDState, bMap *beatmap.BeatMap, hitError *HitErrorMeter, hpGraph []vector.Vector2d) *RankingPanel {
+	// Texture names are lowercase, identical to osu.Score.Grade.TextureName()
+	// used by the osu!standard results screen ("ranking-x", "ranking-s", ...).
+	gradeTex := "x"
+
+	switch hud.Grade {
+	case "SSH", "Silver SS":
+		gradeTex = "xh"
+	case "SS":
+		gradeTex = "x"
+	case "SH", "Silver S", "Silver SH":
+		gradeTex = "sh"
+	case "S":
+		gradeTex = "s"
+	case "Silver A":
+		gradeTex = "a"
+	case "Silver B":
+		gradeTex = "b"
+	case "A":
+		gradeTex = "a"
+	case "B":
+		gradeTex = "b"
+	case "C":
+		gradeTex = "c"
+	case "D":
+		gradeTex = "d"
+	}
+
+	scoreTime := hud.ScoreTime
+	if scoreTime.IsZero() {
+		scoreTime = time.Now()
+	}
+
+	return newRankingPanel(rankingData{
+		Mode:            hud.Mode,
+		Score:           hud.Score,
+		Combo:          hud.MaxCombo,
+		Count300:       hud.Count300,
+		Count100:       hud.Count100,
+		Count50:        hud.Count50,
+		CountGeki:      hud.CountGeki,
+		CountKatu:      hud.CountKatu,
+		CountMiss:      hud.CountMiss,
+		Accuracy:       hud.Accuracy,
+		PPTotal:        hud.PP,
+		GradeTex:       gradeTex,
+		PerfectCombo:   hud.CountMiss == 0 && hud.MaxCombo > 0,
+		PlayerName:     hud.PlayerName,
+		ScoreTime:      scoreTime,
+		Mods:           hud.Mods,
+		ShowSliderStats: false,
+	}, bMap, hitError, hpGraph)
+}
+
+func newRankingPanel(data rankingData, bMap *beatmap.BeatMap, hitError *HitErrorMeter, hpGraph []vector.Vector2d) *RankingPanel {
 	panel := &RankingPanel{
 		manager:     sprite.NewManager(),
 		ScaledWidth: settings.Graphics.GetAspectRatio() * 768,
-		cursor:      cursor,
-		ruleset:     ruleset,
 	}
 
 	bg := sprite.NewSpriteSingle(nil, -1, vector.NewVec2d(panel.ScaledWidth, 768).Scl(0.5), vector.Centre)
 	bg.SetColor(color.NewL(0.75))
 
 	bgLoadFunc := func() {
-		image, err := texture.NewPixmapFileString(filepath.Join(settings.General.GetSongsDir(), ruleset.GetBeatMap().Dir, ruleset.GetBeatMap().Bg))
+		image, err := texture.NewPixmapFileString(filepath.Join(settings.General.GetSongsDir(), bMap.Dir, bMap.Bg))
 		if err != nil {
 			image, err = assets.GetPixmap("assets/textures/background-1.png")
 			if err != nil {
@@ -102,7 +234,7 @@ func NewRankingPanel(cursor *graphics.Cursor, ruleset *osu.OsuRuleSet, hitError 
 		go bgLoadFunc()
 	}
 
-	panel.loadMods()
+	panel.loadMods(data.Mods)
 
 	/*
 		v1.0: (0,74)
@@ -133,11 +265,9 @@ func NewRankingPanel(cursor *graphics.Cursor, ruleset *osu.OsuRuleSet, hitError 
 	rAcc := sprite.NewSpriteSingle(skin.GetTexture("ranking-accuracy"), 3, rAPos, vector.TopLeft)
 	rCombo := sprite.NewSpriteSingle(skin.GetTexture("ranking-maxcombo"), 4, rCPos, vector.TopLeft)
 
-	score := panel.ruleset.GetScore(panel.cursor)
+	panel.pp = fmt.Sprintf("%."+strconv.Itoa(settings.Gameplay.PPCounter.Decimals)+"fpp", data.PPTotal)
 
-	panel.pp = fmt.Sprintf("%."+strconv.Itoa(settings.Gameplay.PPCounter.Decimals)+"fpp", score.PP.Total)
-
-	panel.gradeS = sprite.NewSpriteSingle(skin.GetTexture("ranking-"+score.Grade.TextureName()), 5, rRPos, vector.Centre)
+	panel.gradeS = sprite.NewSpriteSingle(skin.GetTexture("ranking-"+data.GradeTex), 5, rRPos, vector.Centre)
 
 	p := graphics.Pixel.GetRegion()
 	rTop := sprite.NewSpriteSingle(&p, 999, vector.NewVec2d(0, 0), vector.TopLeft)
@@ -156,35 +286,73 @@ func NewRankingPanel(cursor *graphics.Cursor, ruleset *osu.OsuRuleSet, hitError 
 	panel.manager.Add(rTop)
 	panel.manager.Add(rTitle)
 
-	panel.count300 = NewHitCounter("hit300", fmt.Sprintf("%dx", score.Count300), vector.NewVec2d(img1, row1))
-	panel.count100 = NewHitCounter("hit100", fmt.Sprintf("%dx", score.Count100), vector.NewVec2d(img1, row2))
-	panel.count50 = NewHitCounter("hit50", fmt.Sprintf("%dx", score.Count50), vector.NewVec2d(img1, row3))
-	panel.countGeki = NewHitCounter("hit300g", fmt.Sprintf("%dx", score.CountGeki), vector.NewVec2d(img2, row1))
-	panel.countKatu = NewHitCounter("hit100k", fmt.Sprintf("%dx", score.CountKatu), vector.NewVec2d(img2, row2))
-	panel.countMiss = NewHitCounter("hit0", fmt.Sprintf("%dx", score.CountMiss), vector.NewVec2d(img2, row3))
+	hitTex := func(primary, fallback string) string {
+		if skin.GetTexture(primary) != nil || len(skin.GetFrames(primary, true)) > 0 {
+			return primary
+		}
+		return fallback
+	}
 
-	panel.manager.Add(panel.count300)
-	panel.manager.Add(panel.count100)
-	panel.manager.Add(panel.count50)
-	panel.manager.Add(panel.countGeki)
-	panel.manager.Add(panel.countKatu)
-	panel.manager.Add(panel.countMiss)
+	switch data.Mode {
+	case multimode.ModeMania:
+		// osu!stable Mania Results Screen layout: Row 2 is swapped (Left=200/Katu, Right=100)
+		// and uses mania-hit* sprites (falling back to hit* when absent).
+		panel.count300 = NewHitCounter(hitTex("mania-hit300", "hit300"), fmt.Sprintf("%dx", data.Count300), vector.NewVec2d(img1, row1))
+		panel.countGeki = NewHitCounter(hitTex("mania-hit300g", "hit300g"), fmt.Sprintf("%dx", data.CountGeki), vector.NewVec2d(img2, row1))
+		panel.countKatu = NewHitCounter(hitTex("mania-hit200", "hit100k"), fmt.Sprintf("%dx", data.CountKatu), vector.NewVec2d(img1, row2))
+		panel.count100 = NewHitCounter(hitTex("mania-hit100", "hit100"), fmt.Sprintf("%dx", data.Count100), vector.NewVec2d(img2, row2))
+		panel.count50 = NewHitCounter(hitTex("mania-hit50", "hit50"), fmt.Sprintf("%dx", data.Count50), vector.NewVec2d(img1, row3))
+		panel.countMiss = NewHitCounter(hitTex("mania-hit0", "hit0"), fmt.Sprintf("%dx", data.CountMiss), vector.NewVec2d(img2, row3))
 
-	bMap := ruleset.GetBeatMap()
+		panel.manager.Add(panel.count300)
+		panel.manager.Add(panel.count100)
+		panel.manager.Add(panel.count50)
+		panel.manager.Add(panel.countGeki)
+		panel.manager.Add(panel.countKatu)
+		panel.manager.Add(panel.countMiss)
+	case multimode.ModeTaiko:
+		// osu!stable Taiko Results Screen layout: uses taiko-hit* sprites (falling back to hit*),
+		// places Miss at Row 3 Left (img1, row3), and leaves Row 3 Right empty (no 50s in Taiko).
+		panel.count300 = NewHitCounter(hitTex("taiko-hit300", "hit300"), fmt.Sprintf("%dx", data.Count300), vector.NewVec2d(img1, row1))
+		panel.countGeki = NewHitCounter(hitTex("taiko-hit300g", "hit300g"), fmt.Sprintf("%dx", data.CountGeki), vector.NewVec2d(img2, row1))
+		panel.count100 = NewHitCounter(hitTex("taiko-hit100", "hit100"), fmt.Sprintf("%dx", data.Count100), vector.NewVec2d(img1, row2))
+		panel.countKatu = NewHitCounter(hitTex("taiko-hit100k", "hit100k"), fmt.Sprintf("%dx", data.CountKatu), vector.NewVec2d(img2, row2))
+		panel.countMiss = NewHitCounter(hitTex("taiko-hit0", "hit0"), fmt.Sprintf("%dx", data.CountMiss), vector.NewVec2d(img1, row3))
+
+		panel.manager.Add(panel.count300)
+		panel.manager.Add(panel.count100)
+		panel.manager.Add(panel.countGeki)
+		panel.manager.Add(panel.countKatu)
+		panel.manager.Add(panel.countMiss)
+	default:
+		panel.count300 = NewHitCounter("hit300", fmt.Sprintf("%dx", data.Count300), vector.NewVec2d(img1, row1))
+		panel.count100 = NewHitCounter("hit100", fmt.Sprintf("%dx", data.Count100), vector.NewVec2d(img1, row2))
+		panel.count50 = NewHitCounter("hit50", fmt.Sprintf("%dx", data.Count50), vector.NewVec2d(img1, row3))
+		panel.countGeki = NewHitCounter("hit300g", fmt.Sprintf("%dx", data.CountGeki), vector.NewVec2d(img2, row1))
+		panel.countKatu = NewHitCounter("hit100k", fmt.Sprintf("%dx", data.CountKatu), vector.NewVec2d(img2, row2))
+		panel.countMiss = NewHitCounter("hit0", fmt.Sprintf("%dx", data.CountMiss), vector.NewVec2d(img2, row3))
+
+		panel.manager.Add(panel.count300)
+		panel.manager.Add(panel.count100)
+		panel.manager.Add(panel.count50)
+		panel.manager.Add(panel.countGeki)
+		panel.manager.Add(panel.countKatu)
+		panel.manager.Add(panel.countMiss)
+	}
 
 	panel.beatmapName = fmt.Sprintf("%s - %s [%s]", bMap.Artist, bMap.Name, bMap.Difficulty)
 	panel.beatmapCreator = fmt.Sprintf("Beatmap by %s", bMap.Creator)
 
-	scoreTime := panel.cursor.ScoreTime
+	scoreTime := data.ScoreTime
 	if settings.Gameplay.ResultsUseLocalTimeZone {
 		scoreTime = scoreTime.Local()
 	}
 
-	panel.playedBy = fmt.Sprintf("Played by %s on %s", panel.cursor.Name, scoreTime.Format("2006-01-02 15:04:05 MST"))
+	panel.playedBy = fmt.Sprintf("Played by %s on %s", data.PlayerName, scoreTime.Format("2006-01-02 15:04:05 MST"))
 
-	panel.score = fmt.Sprintf("%08d", score.Score)
-	panel.maxCombo = fmt.Sprintf("%dx", score.Combo)
-	panel.accuracy = fmt.Sprintf("%.2f%%", score.Accuracy*100)
+	panel.score = fmt.Sprintf("%08d", data.Score)
+	panel.maxCombo = fmt.Sprintf("%dx", data.Combo)
+	panel.accuracy = fmt.Sprintf("%.2f%%", data.Accuracy*100)
 
 	panel.hpGraph = make([]vector.Vector2d, len(hpGraph))
 	copy(panel.hpGraph, hpGraph)
@@ -195,7 +363,7 @@ func NewRankingPanel(cursor *graphics.Cursor, ruleset *osu.OsuRuleSet, hitError 
 		}
 	}
 
-	if score.PerfectCombo {
+	if data.PerfectCombo {
 		log.Println("PERFECT")
 		pPos := vector.NewVec2d(320, 688)
 		if skin.GetInfo().Version >= 2 {
@@ -205,38 +373,68 @@ func NewRankingPanel(cursor *graphics.Cursor, ruleset *osu.OsuRuleSet, hitError 
 		panel.perfect = sprite.NewSpriteSingle(skin.GetTexture("ranking-perfect"), 0, pPos, vector.Centre)
 	}
 
-	stats := fmt.Sprintf("Slider ticks: %d/%d", int64(score.MaxTicks)-int64(score.CountSB), score.MaxTicks)
-	stats += fmt.Sprintf("\nSlider ends: %d/%d", score.SliderEnd, score.MaxSliderEnd)
+	stats := ""
 
-	stats += "\nAccuracy:\n"
-	stats += fmt.Sprintf("Error: %.2fms - %.2fms avg", hitError.GetAvgNeg(), hitError.GetAvgPos())
-
-	if panel.ruleset.GetBeatMap().Diff.Speed != 1.0 {
-		stats += fmt.Sprintf("\n            (%.2fms - %.2fms)", hitError.GetAvgNegConverted(), hitError.GetAvgPosConverted())
+	if data.ShowSliderStats {
+		stats += fmt.Sprintf("Slider ticks: %d/%d", data.MaxTicks-data.CountSB, data.MaxTicks)
+		stats += fmt.Sprintf("\nSlider ends: %d/%d", data.SliderEnd, data.MaxSliderEnd)
 	}
 
-	stats += "\n"
-	stats += fmt.Sprintf("Unstable Rate: %.2f", hitError.GetUnstableRate())
+	if data.Mode != multimode.ModeCatch && hitError != nil {
+		if stats != "" {
+			stats += "\n"
+		}
+		stats += "Accuracy:\n"
+		stats += fmt.Sprintf("Error: %.2fms - %.2fms avg", hitError.GetAvgNeg(), hitError.GetAvgPos())
 
-	if panel.ruleset.GetBeatMap().Diff.Speed != 1.0 {
-		stats += fmt.Sprintf("\n                             (%.2f)", hitError.GetUnstableRateConverted())
+		if bMap.Diff.Speed != 1.0 {
+			stats += fmt.Sprintf("\n            (%.2fms - %.2fms)", hitError.GetAvgNegConverted(), hitError.GetAvgPosConverted())
+		}
+
+		stats += "\n"
+		stats += fmt.Sprintf("Unstable Rate: %.2f", hitError.GetUnstableRate())
+
+		if bMap.Diff.Speed != 1.0 {
+			stats += fmt.Sprintf("\n                             (%.2f)", hitError.GetUnstableRateConverted())
+		}
 	}
 
-	panel.stats = strings.Split(stats, "\n")
+	if stats != "" {
+		panel.stats = strings.Split(stats, "\n")
+	}
 
 	return panel
 }
 
-func (panel *RankingPanel) loadMods() {
-	mods := panel.ruleset.GetBeatMap().Diff.Mods.StringFull()
+func (panel *RankingPanel) loadMods(mods difficulty.Modifier) {
+	names := mods.StringFull()
 
 	offset := -64.0
-	for i, s := range mods {
+	for i, s := range names {
+		if !settings.Gameplay.Mods.ShowLazerMod && s == "Lazer" {
+			continue
+		}
 		modSpriteName := "selection-mod-" + strings.ToLower(s)
 
-		mod := sprite.NewSpriteSingle(skin.GetTexture(modSpriteName), 6+float64(i), vector.NewVec2d(panel.ScaledWidth+offset, 416), vector.Centre)
+		if tex := skin.GetTexture(modSpriteName); tex != nil {
+			mod := sprite.NewSpriteSingle(tex, 6+float64(i), vector.NewVec2d(panel.ScaledWidth+offset, 416), vector.Centre)
 
-		panel.manager.Add(mod)
+			panel.manager.Add(mod)
+		} else {
+			// Skin lacks the icon (e.g. selection-mod-mirror,
+			// selection-mod-fadein, selection-mod-random): fall back to the
+			// short mod acronym so the mod stays visible.
+			label := multimode.ModAcronym(s)
+			if label == "" {
+				label = s
+			}
+
+			panel.modFallbacks = append(panel.modFallbacks, modFallbackLabel{
+				x:     panel.ScaledWidth + offset,
+				y:     416,
+				label: label,
+			})
+		}
 
 		offset -= 32
 	}
@@ -293,6 +491,20 @@ func (panel *RankingPanel) Draw(batch *batch.QuadBatch, alpha float64) {
 
 	fnt2.Draw(batch, 5, 30+22+22, 22, panel.playedBy)
 
+	if len(panel.modFallbacks) > 0 {
+		if fntMod := font.GetFont("HUDFont"); fntMod != nil {
+			for _, fb := range panel.modFallbacks {
+				multimode.DrawRectCentered(batch, fb.x, fb.y, 34, 24, color.NewRGBA(0.08, 0.08, 0.12, float32(alpha*0.82)))
+				batch.ResetTransform()
+				batch.SetColor(0, 0, 0, alpha*0.75)
+				fntMod.DrawOrigin(batch, fb.x+1, fb.y+1, vector.Centre, 16, false, fb.label)
+				batch.SetColor(1, 1, 1, alpha)
+				fntMod.DrawOrigin(batch, fb.x, fb.y, vector.Centre, 16, false, fb.label)
+			}
+			batch.SetColor(1, 1, 1, alpha)
+		}
+	}
+
 	if settings.Gameplay.PPCounter.ShowInResults {
 		fnt3 := font.GetFont("HUDFont")
 
@@ -311,27 +523,33 @@ func (panel *RankingPanel) Draw(batch *batch.QuadBatch, alpha float64) {
 	panel.shapeRenderer.SetCamera(batch.Projection)
 	panel.shapeRenderer.Begin()
 
-	begin := panel.hpGraph[0].X
-	end := panel.hpGraph[len(panel.hpGraph)-1].X
-
-	for i := 0; i < len(panel.hpGraph)-1; i++ {
-		p1 := panel.hpGraph[i]
-		p2 := panel.hpGraph[i+1]
-
-		p1X := 256 + 8 + 298*(p1.X-begin)/(end-begin)
-		p1Y := 608 + 8 + 137.6*(1-p1.Y)
-		p2X := 256 + 8 + 298*(p2.X-begin)/(end-begin)
-		p2Y := 608 + 8 + 137.6*(1-p2.Y)
-
-		meanHp := (p1.Y + p2.Y) / 2
-
-		if meanHp > 0.5 {
-			panel.shapeRenderer.SetColor(0.2, 1, 0.2, alpha)
-		} else {
-			panel.shapeRenderer.SetColor(1, 0.2, 0.2, alpha)
+	if len(panel.hpGraph) >= 2 {
+		begin := panel.hpGraph[0].X
+		end := panel.hpGraph[len(panel.hpGraph)-1].X
+		span := end - begin
+		if span <= 0 {
+			span = 1
 		}
 
-		panel.shapeRenderer.DrawLine(float32(p1X), float32(p1Y), float32(p2X), float32(p2Y), 2)
+		for i := 0; i < len(panel.hpGraph)-1; i++ {
+			p1 := panel.hpGraph[i]
+			p2 := panel.hpGraph[i+1]
+
+			p1X := 256 + 8 + 298*(p1.X-begin)/span
+			p1Y := 608 + 8 + 137.6*(1-p1.Y)
+			p2X := 256 + 8 + 298*(p2.X-begin)/span
+			p2Y := 608 + 8 + 137.6*(1-p2.Y)
+
+			meanHp := (p1.Y + p2.Y) / 2
+
+			if meanHp > 0.5 {
+				panel.shapeRenderer.SetColor(0.2, 1, 0.2, alpha)
+			} else {
+				panel.shapeRenderer.SetColor(1, 0.2, 0.2, alpha)
+			}
+
+			panel.shapeRenderer.DrawLine(float32(p1X), float32(p1Y), float32(p2X), float32(p2Y), 2)
+		}
 	}
 
 	panel.shapeRenderer.End()
@@ -340,6 +558,10 @@ func (panel *RankingPanel) Draw(batch *batch.QuadBatch, alpha float64) {
 		batch.ResetTransform()
 		panel.perfect.Draw(panel.time, batch)
 		batch.Flush()
+	}
+
+	if len(panel.stats) == 0 {
+		return
 	}
 
 	panel.shapeRenderer.Begin()

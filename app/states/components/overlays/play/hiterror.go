@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"github.com/wieku/danser-go/app/beatmap/difficulty"
 	"github.com/wieku/danser-go/app/graphics"
+	"github.com/wieku/danser-go/app/rulesets/multimode"
 	"github.com/wieku/danser-go/app/settings"
 	"github.com/wieku/danser-go/framework/graphics/batch"
 	"github.com/wieku/danser-go/framework/graphics/font"
@@ -43,9 +44,17 @@ type HitErrorMeter struct {
 	averageP float64
 	countN   int
 	countP   int
+
+	hit300 float64
+	hit100 float64
+	hit50  float64
 }
 
 func NewHitErrorMeter(width, height float64, diff *difficulty.Difficulty) *HitErrorMeter {
+	return NewMultiModeHitErrorMeter(width, height, diff, multimode.ModeStandard)
+}
+
+func NewMultiModeHitErrorMeter(width, height float64, diff *difficulty.Difficulty, mode int64) *HitErrorMeter {
 	meter := new(HitErrorMeter)
 	meter.Width = width
 	meter.Height = height
@@ -56,12 +65,39 @@ func NewHitErrorMeter(width, height float64, diff *difficulty.Difficulty) *HitEr
 	meter.urText = "0UR"
 	meter.urGlider = animation.NewTargetGlider(0, 0)
 
+	meter.hit300 = float64(meter.diff.Hit300)
+	meter.hit100 = float64(meter.diff.Hit100)
+	meter.hit50 = float64(meter.diff.Hit50)
+
+	od := meter.diff.GetOD()
+	switch mode {
+	case multimode.ModeTaiko:
+		// Official osu!stable Taiko Great / Good windows (ms).
+		diffRange := func(d, lo, mid, hi float64) float64 {
+			if d > 5 {
+				return mid + (hi-mid)*(d-5)/5
+			}
+			if d < 5 {
+				return mid - (mid-lo)*(5-d)/5
+			}
+			return mid
+		}
+		meter.hit300 = math.Floor(diffRange(od, 50, 35, 20)) - 0.5
+		meter.hit100 = math.Floor(diffRange(od, 120, 80, 50)) - 0.5
+		meter.hit50 = meter.hit100
+	case multimode.ModeMania:
+		// Official osu!stable Mania 300 / 100 / 50 windows (ms).
+		meter.hit300 = math.Max(16, 64-3*od)
+		meter.hit100 = math.Max(meter.hit300+1, 127-3*od)
+		meter.hit50 = math.Max(meter.hit100+1, 151-3*od)
+	}
+
 	baseScale := 0.8
 	if settings.Gameplay.HitErrorMeter.ScaleWithSpeed {
 		baseScale /= meter.diff.Speed
 	}
 
-	vals := []float64{float64(meter.diff.Hit300) * baseScale, float64(meter.diff.Hit100) * baseScale, float64(meter.diff.Hit50) * baseScale}
+	vals := []float64{meter.hit300 * baseScale, meter.hit100 * baseScale, meter.hit50 * baseScale}
 
 	scale := settings.Gameplay.HitErrorMeter.Scale
 
@@ -113,7 +149,7 @@ func (meter *HitErrorMeter) Add(time, error float64, positionalMiss bool) {
 		return
 	}
 
-	errorA := int64(math.Abs(error))
+	errorA := math.Abs(error)
 
 	scale := settings.Gameplay.HitErrorMeter.Scale
 
@@ -140,11 +176,11 @@ func (meter *HitErrorMeter) Add(time, error float64, positionalMiss bool) {
 		middle.SetAdditive(false)
 	} else {
 		switch {
-		case errorA < meter.diff.Hit300:
+		case errorA < meter.hit300:
 			middle.SetColor(colors[0])
-		case errorA < meter.diff.Hit100:
+		case errorA < meter.hit100:
 			middle.SetColor(colors[1])
-		case errorA < meter.diff.Hit50:
+		case errorA < meter.hit50:
 			middle.SetColor(colors[2])
 		}
 	}

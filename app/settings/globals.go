@@ -3,6 +3,7 @@ package settings
 import "math"
 
 var DEBUG = false
+var GAME_MODE int64 = -1 // -1 = auto-detect from replay or beatmap, 0 = standard, 1 = taiko, 2 = catch, 3 = mania
 var PLAY = false
 var SKIP = false
 var START = 0.0

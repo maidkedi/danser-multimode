@@ -1,0 +1,304 @@
+// Package taiko implements the osu!stable Taiko ruleset: beatmap conversion,
+// judgement/scoring and a minimal playfield renderer, built on the shared
+// multimode infrastructure.
+package taiko
+
+import (
+	"math"
+	"sort"
+
+	"github.com/wieku/danser-go/app/beatmap"
+	"github.com/wieku/danser-go/app/beatmap/difficulty"
+	"github.com/wieku/danser-go/app/beatmap/objects"
+)
+
+// TaikoNoteType distinguishes the converted Taiko object kinds.
+type TaikoNoteType int
+
+const (
+	NoteDon TaikoNoteType = iota
+	NoteKat
+	NoteDrumroll
+	NoteSwell
+)
+
+// TaikoNote is a single converted Taiko hit object. Don/Kat notes are single
+// hits (IsBig marks finishers needing a double hit); drumrolls carry a tick
+// timeline; swells carry RequiredHits.
+type TaikoNote struct {
+	Index         int
+	Type          TaikoNoteType
+	IsBig         bool
+	StartTime     float64
+	EndTime       float64
+	ScrollSpeed   float64
+	Ticks         []float64
+	RequiredHits  int
+	Hits          int
+	Judged        bool
+	Result        int // 300 / 100 / 0, set once judged
+	HitTime       float64
+	DoubleHit     bool
+	LastSwellKat  bool
+	HasSwellHit   bool
+}
+
+// Barline is a rendered barline at a timing point. Major barlines fall on
+// signature-4 (or red) timing points.
+type Barline struct {
+	Time        float64
+	Major       bool
+	ScrollSpeed float64
+}
+
+const (
+	hitSoundWhistle = 2
+	hitSoundFinish  = 4
+	hitSoundClap    = 8
+
+	swellHitMultiplier = 1.65
+)
+
+// classifyTaikoHit derives the Taiko colour and finisher status from a
+// .osu HitSound bitmask (osu!stable rules): whistle|clap => Kat, else Don;
+// finish => Big.
+func classifyTaikoHit(hitSound int) (kat bool, big bool) {
+	return (hitSound&(hitSoundWhistle|hitSoundClap)) != 0, (hitSound & hitSoundFinish) != 0
+}
+
+// difficultyRange mirrors osu!'s linear difficulty range helper.
+func difficultyRange(diff, minVal, mid, maxVal float64) float64 {
+	if diff > 5 {
+		return mid + (maxVal-mid)*(diff-5)/5
+	}
+	if diff < 5 {
+		return mid - (mid-minVal)*(5-diff)/5
+	}
+	return mid
+}
+
+// effectiveOD applies the HR/EZ difficulty adjustment used by the stable
+// Taiko hit windows and swell hit counts.
+func effectiveOD(bMap *beatmap.BeatMap, mods difficulty.Modifier) float64 {
+	od := bMap.Diff.GetOD()
+
+	if mods.Active(difficulty.HardRock) {
+		od *= 1.4
+	} else if mods.Active(difficulty.Easy) {
+		od *= 0.5
+	}
+
+	if od > 10 {
+		od = 10
+	}
+
+	return od
+}
+
+// ConvertBeatmap converts a beatmap to Taiko objects. Native Taiko maps
+// (bMap.Mode == 1) map sliders to drumrolls and spinners to swells; osu!standard
+// converts (bMap.Mode == 0) additionally split short sliders into Don/Kat
+// streams, per the stable converter. Barlines are generated along the
+// uninherited timing points.
+func ConvertBeatmap(bMap *beatmap.BeatMap, mods difficulty.Modifier) ([]*TaikoNote, []Barline) {
+	od := effectiveOD(bMap, mods)
+	native := bMap.Mode == 1
+	tickRate := bMap.Timings.TickRate
+
+	var notes []*TaikoNote
+
+	for _, obj := range bMap.HitObjects {
+		switch o := obj.(type) {
+		case *objects.Circle:
+			kat, big := classifyTaikoHit(o.HitSound)
+			notes = append(notes, &TaikoNote{
+				Type:        katType(kat),
+				IsBig:       big,
+				StartTime:   o.StartTime,
+				EndTime:     o.StartTime,
+				ScrollSpeed: scrollSpeedAt(bMap, o.StartTime),
+			})
+
+		case *objects.Slider:
+			baseBeatLen := 500.0
+			effBeatLen := 500.0
+			if bMap.Timings != nil && bMap.Timings.HasPoints() {
+				point := bMap.Timings.GetPointAt(o.StartTime)
+				if bl := point.GetBaseBeatLength(); bl > 0 {
+					baseBeatLen = bl
+				}
+				if bl := point.GetBeatLength(); bl > 0 {
+					effBeatLen = bl
+				} else {
+					effBeatLen = baseBeatLen
+				}
+			}
+
+			sm := bMap.Timings.SliderMult
+			if sm <= 0 {
+				sm = 1
+			}
+
+			// In danser-go, Slider.RepeatCount is the osu! slide (span) count (>= 1).
+			spans := float64(o.RepeatCount)
+			if spans < 1 {
+				spans = 1
+			}
+			duration := o.GetEndTime() - o.GetStartTime()
+			if duration <= 0 {
+				duration = float64(o.GetLength()) * spans / (100 * sm) * effBeatLen
+			}
+			if duration < 0 {
+				duration = 0
+			}
+
+			if native {
+				notes = append(notes, makeDrumroll(bMap, o, baseBeatLen, tickRate, duration))
+				continue
+			}
+
+			// Std convert: split short sliders into a Don/Kat stream, keep long
+			// ones as drumrolls (mirrors the osu!stable converter split).
+			if tickRate <= 0 {
+				tickRate = 1
+			}
+			spacing := baseBeatLen / tickRate
+			if spacing <= 0 || math.IsInf(spacing, 0) || math.IsNaN(spacing) {
+				spacing = baseBeatLen
+			}
+
+			if duration < 2*baseBeatLen {
+				endLimit := o.StartTime + duration + spacing/8
+				for t := o.StartTime; t <= endLimit; t += spacing {
+					kat, big := classifyTaikoHit(o.HitSound)
+					notes = append(notes, &TaikoNote{
+						Type:        katType(kat),
+						IsBig:       big,
+						StartTime:   t,
+						EndTime:     t,
+						ScrollSpeed: scrollSpeedAt(bMap, t),
+					})
+				}
+			} else {
+				notes = append(notes, makeDrumroll(bMap, o, baseBeatLen, tickRate, duration))
+			}
+
+		case *objects.Spinner:
+			duration := o.EndTime - o.StartTime
+			hitsPerSec := difficultyRange(od, 3, 5, 7.5) * swellHitMultiplier
+			required := int(math.Trunc(duration / 1000 * hitsPerSec))
+			if required < 1 {
+				required = 1
+			}
+
+			notes = append(notes, &TaikoNote{
+				Type:         NoteSwell,
+				StartTime:    o.StartTime,
+				EndTime:      o.EndTime,
+				ScrollSpeed:  scrollSpeedAt(bMap, o.StartTime),
+				RequiredHits: required,
+			})
+		}
+	}
+
+	sort.SliceStable(notes, func(i, j int) bool { return notes[i].StartTime < notes[j].StartTime })
+
+	for i, n := range notes {
+		n.Index = i
+	}
+
+	origPts := bMap.Timings.OriginalPoints()
+	var barlines []Barline
+	lastEnd := 0.0
+	for _, n := range notes {
+		if n.EndTime > lastEnd {
+			lastEnd = n.EndTime
+		}
+	}
+	for i, p := range origPts {
+		baseLen := p.GetBaseBeatLength()
+		if baseLen <= 0 {
+			continue
+		}
+		sig := p.Signature
+		if sig <= 0 {
+			sig = 4
+		}
+		measureLen := baseLen * float64(sig)
+		sectionEnd := lastEnd + measureLen
+		if i+1 < len(origPts) {
+			sectionEnd = origPts[i+1].Time - 1.0
+		}
+		barIdx := 0
+		for t := p.Time; t <= sectionEnd && barIdx < 4096; t += measureLen {
+			if barIdx > 0 || !p.OmitFirstBarLine {
+				barlines = append(barlines, Barline{
+					Time:        t,
+					Major:       barIdx%4 == 0,
+					ScrollSpeed: scrollSpeedAt(bMap, t),
+				})
+			}
+			barIdx++
+		}
+	}
+
+	return notes, barlines
+}
+
+func katType(kat bool) TaikoNoteType {
+	if kat {
+		return NoteKat
+	}
+
+	return NoteDon
+}
+
+func makeDrumroll(bMap *beatmap.BeatMap, o *objects.Slider, beatLength, tickRate, duration float64) *TaikoNote {
+	if tickRate <= 0 {
+		tickRate = 4
+	}
+
+	interval := beatLength / tickRate
+
+	var ticks []float64
+	if interval > 0 {
+		endTime := o.StartTime + duration
+		for t := o.StartTime; t < endTime+interval/2; t += interval {
+			ticks = append(ticks, t)
+		}
+	}
+
+	_, big := classifyTaikoHit(o.HitSound)
+	return &TaikoNote{
+		Type:        NoteDrumroll,
+		IsBig:       big,
+		StartTime:   o.StartTime,
+		EndTime:     o.StartTime + duration,
+		ScrollSpeed: scrollSpeedAt(bMap, o.StartTime),
+		Ticks:       ticks,
+	}
+}
+
+// scrollSpeedAt returns the osu!stable Taiko scroll velocity in osu!px/ms
+// (640x480 space) at the given time: (SliderMult * 175) / (beatLengthBase / SV).
+// Note that TimingPoint.GetRatio() is 1/SV, so GetBeatLength() = beatLengthBase / SV.
+func scrollSpeedAt(bMap *beatmap.BeatMap, time float64) float64 {
+	sm := 1.4
+	if bMap != nil && bMap.Timings != nil && bMap.Timings.SliderMult > 0 {
+		sm = bMap.Timings.SliderMult
+	}
+	effBeatLen := 500.0
+	if bMap != nil && bMap.Timings != nil && bMap.Timings.HasPoints() {
+		point := bMap.Timings.GetPointAt(time)
+		if bl := point.GetBeatLength(); bl > 0 {
+			effBeatLen = bl
+		}
+	}
+	if effBeatLen < 30.0 {
+		effBeatLen = 30.0
+	}
+	if effBeatLen > 5000.0 {
+		effBeatLen = 5000.0
+	}
+	return (sm * 175.0) / effBeatLen
+}

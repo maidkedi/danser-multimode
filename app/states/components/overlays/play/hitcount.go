@@ -17,18 +17,25 @@ type HitCounter struct {
 }
 
 func NewHitCounter(hitText string, value string, position vector.Vector2d) *HitCounter {
+	tex := skin.GetTexture(hitText)
+	if tex == nil {
+		if frames := skin.GetFrames(hitText, true); len(frames) > 0 {
+			tex = frames[0]
+		}
+	}
+
 	aSprite := &HitCounter{
-		Sprite: sprite.NewSpriteSingle(nil, 3, position, vector.NewVec2d(0,0)),
-		hit: sprite.NewSpriteSingle(skin.GetTexture(hitText), 0, vector.NewVec2d(0,0), vector.Centre),
-		value: value,
+		Sprite: sprite.NewSpriteSingle(nil, 3, position, vector.NewVec2d(0, 0)),
+		hit:    sprite.NewSpriteSingle(tex, 0, vector.NewVec2d(0, 0), vector.Centre),
+		value:  value,
 	}
 
 	aSprite.hit.SetScale(0.5)
 
 	if skin.GetInfo().Version >= 2 {
-		aSprite.yOffset = -16/0.625
+		aSprite.yOffset = -16 / 0.625
 	} else {
-		aSprite.yOffset = -25/0.625
+		aSprite.yOffset = -25 / 0.625
 	}
 
 	return aSprite

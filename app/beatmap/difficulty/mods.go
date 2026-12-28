@@ -1,6 +1,11 @@
 package difficulty
 
-import "github.com/wieku/rplpa"
+import (
+	"strconv"
+	"strings"
+
+	"github.com/wieku/rplpa"
+)
 
 type Modifier int64
 
@@ -295,6 +300,58 @@ func ParseFromAcronym(mod string) (m Modifier) {
 		}
 	}
 
+	if m == None {
+		switch mod {
+		case "RD": // Random alias used by newer osu! clients
+			m = Random
+		}
+	}
+
+	return
+}
+
+// ParseModsRaw parses a raw mod string coming from the CLI. Unlike ParseMods
+// it is case-insensitive, tolerates commas/spaces/plus separators between
+// acronyms, and accepts a raw numeric bitmask (stable int64 value). The
+// stable expansions (NC -> +DT, PF -> +SD, DC -> +HT) are applied
+// identically to ParseMods.
+func ParseModsRaw(mods string) (m Modifier) {
+	trimmed := strings.TrimSpace(mods)
+	if trimmed == "" {
+		return None
+	}
+
+	// Raw numeric bitmask.
+	if n, err := strconv.ParseUint(trimmed, 10, 64); err == nil {
+		return Modifier(n)
+	}
+
+	// Split on any non-alphanumeric separator and parse acronyms case-insensitively.
+	for _, part := range strings.FieldsFunc(trimmed, func(r rune) bool {
+		return !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9'))
+	}) {
+		up := strings.ToUpper(part)
+		if parsed := ParseFromAcronym(up); parsed != None {
+			m |= parsed
+		} else {
+			for i := 0; i+1 < len(up); i += 2 {
+				m |= ParseFromAcronym(up[i : i+2])
+			}
+		}
+	}
+
+	if m.Active(Nightcore) {
+		m |= DoubleTime
+	}
+
+	if m.Active(Perfect) {
+		m |= SuddenDeath
+	}
+
+	if m.Active(Daycore) {
+		m |= HalfTime
+	}
+
 	return
 }
 
@@ -394,7 +451,9 @@ func (mod Modifier) GetCommonIncompatibleMods() Modifier {
 	case Daycore:
 		return HalfTime | DoubleTime | Nightcore
 	case Hidden:
-		return Traceable
+		return Traceable | FadeIn
+	case FadeIn:
+		return Hidden
 	case Traceable:
 		return Hidden
 	case Relax:

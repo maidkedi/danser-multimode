@@ -21,3 +21,4 @@ danser-core.*
 libdanser*
 api.txt
 *.osr
+/assets/osu-default-skin/

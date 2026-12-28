@@ -5,6 +5,7 @@ import (
 	"log"
 	"math"
 	"math/rand"
+	"os"
 	"runtime"
 	"strconv"
 	"strings"
@@ -23,7 +24,11 @@ import (
 	"github.com/wieku/danser-go/app/discord"
 	"github.com/wieku/danser-go/app/graphics"
 	"github.com/wieku/danser-go/app/osuapi"
+	"github.com/wieku/danser-go/app/rulesets/catch"
+	"github.com/wieku/danser-go/app/rulesets/mania"
+	"github.com/wieku/danser-go/app/rulesets/multimode"
 	"github.com/wieku/danser-go/app/rulesets/osu"
+	"github.com/wieku/danser-go/app/rulesets/taiko"
 	"github.com/wieku/danser-go/app/settings"
 	"github.com/wieku/danser-go/app/states/components/common"
 	"github.com/wieku/danser-go/app/states/components/containers"
@@ -46,6 +51,8 @@ import (
 	"github.com/wieku/danser-go/framework/platform/gcontext"
 	"github.com/wieku/danser-go/framework/profiler"
 	"github.com/wieku/danser-go/framework/qpc"
+
+	rplpa "github.com/wieku/rplpa"
 )
 
 const windowsOffset = 15
@@ -64,6 +71,7 @@ type Player struct {
 
 	batch       *batch2.QuadBatch
 	controller  dance.Controller
+	modePlayer  multimode.ModePlayer
 	background  *common.Background
 	BgScl       vector.Vector2d
 	Scl         float64
@@ -140,6 +148,47 @@ type Player struct {
 	mBuffer   []byte
 	memTicker *time.Ticker
 	ftGraph   *shape.SteppingGraph
+}
+
+// newModePlayer creates the Taiko/Catch/Mania playfield logic for the given
+// game mode, using replay data when settings.REPLAY is set and autoplay
+// otherwise. Returns nil for osu!standard (mode 0).
+func newModePlayer(activeMode int64, beatMap *beatmap.BeatMap) multimode.ModePlayer {
+	frames := []*rplpa.ReplayData(nil)
+
+	playerName := "Autoplay"
+	mods := beatMap.Diff.Mods
+	var scoreTime time.Time
+
+	if settings.REPLAY != "" {
+		if data, err := os.ReadFile(settings.REPLAY); err == nil {
+			if rp, err := rplpa.ParseReplay(data); err == nil {
+				frames = rp.ReplayData
+				playerName = rp.Username
+				scoreTime = rp.Timestamp
+			}
+		}
+	}
+
+	var mp multimode.ModePlayer
+	switch activeMode {
+	case multimode.ModeTaiko:
+		mp = taiko.NewTaikoPlayer(beatMap, frames, playerName, mods)
+	case multimode.ModeCatch:
+		mp = catch.NewCatchPlayer(beatMap, frames, playerName, mods)
+	case multimode.ModeMania:
+		mp = mania.NewManiaPlayer(beatMap, frames, playerName, mods)
+	default:
+		return nil
+	}
+
+	if !scoreTime.IsZero() {
+		if st, ok := mp.(interface{ SetScoreTime(time.Time) }); ok {
+			st.SetScoreTime(scoreTime)
+		}
+	}
+
+	return mp
 }
 
 func NewPlayer(beatMap *beatmap.BeatMap) *Player {
@@ -270,7 +319,18 @@ func NewPlayer(beatMap *beatmap.BeatMap) *Player {
 
 	player.bMap.Reset()
 
-	if settings.PLAY {
+	activeMode := settings.GAME_MODE
+	if activeMode < 0 {
+		activeMode = beatMap.Mode
+	}
+
+	if activeMode != 0 {
+		player.modePlayer = newModePlayer(activeMode, beatMap)
+		player.controller = dance.NewGenericController()
+		player.controller.SetBeatMap(player.bMap)
+		player.controller.InitCursors()
+		player.overlay = overlays.NewMultiModeOverlay(player.modePlayer, beatMap, player.ScaledWidth, player.ScaledHeight)
+	} else if settings.PLAY {
 		player.controller = dance.NewPlayerController()
 
 		player.controller.SetBeatMap(player.bMap)
@@ -407,7 +467,11 @@ func NewPlayer(beatMap *beatmap.BeatMap) *Player {
 
 	fadeOut := settings.Playfield.FadeOutTime * 1000
 
-	if s, ok := player.overlay.(*overlays.ScoreOverlay); ok {
+	type resultsOverlay interface {
+		SetBeatmapEnd(end float64)
+	}
+
+	if s, ok := player.overlay.(resultsOverlay); ok {
 		if settings.Gameplay.ShowResultsScreen {
 			beatmapEnd += 1000
 			fadeOut = 250
@@ -438,7 +502,7 @@ func NewPlayer(beatMap *beatmap.BeatMap) *Player {
 	player.mapEndL = beatmapEnd + fadeOut
 	player.MapEnd = beatmapEnd + fadeOut
 
-	if _, ok := player.overlay.(*overlays.ScoreOverlay); ok && settings.Gameplay.ShowResultsScreen {
+	if _, ok := player.overlay.(resultsOverlay); ok && settings.Gameplay.ShowResultsScreen {
 		player.speedGlider.AddEvent(beatmapEnd+fadeOut, beatmapEnd+fadeOut, 0)
 		player.pitchGlider.AddEvent(beatmapEnd+fadeOut, beatmapEnd+fadeOut, 0)
 
@@ -595,6 +659,10 @@ func NewPlayer(beatMap *beatmap.BeatMap) *Player {
 }
 
 func (player *Player) trySetupFail() {
+	if player.modePlayer != nil {
+		return
+	}
+
 	if sO, ok := player.overlay.(*overlays.ScoreOverlay); ok {
 		var ruleset *osu.OsuRuleSet
 
@@ -742,7 +810,11 @@ func (player *Player) updateMain(delta float64) {
 			player.bMap.Update(player.progressMsF)
 		}
 
-		player.objectContainer.Update(player.progressMsF)
+		if player.modePlayer != nil {
+			player.modePlayer.Update(player.progressMsF)
+		} else {
+			player.objectContainer.Update(player.progressMsF)
+		}
 	}
 
 	if player.progressMsF >= player.startPointE || settings.PLAY {
@@ -904,7 +976,11 @@ func (player *Player) DrawMain(float64) {
 		player.drawOverlayPart(player.overlay.DrawBeforeObjects, cursorColors, objectCameras[0], player.objectsAlphaFail.GetValue())
 	}
 
-	player.objectContainer.Draw(player.batch, player.mainCamera.GetProjectionView(), objectCameras, player.progressMsF, float32(player.Scl), float32(player.objectsAlpha.GetValue()*player.objectsAlphaFail.GetValue()))
+	if player.modePlayer == nil {
+		player.objectContainer.Draw(player.batch, player.mainCamera.GetProjectionView(), objectCameras, player.progressMsF, float32(player.Scl), float32(player.objectsAlpha.GetValue()*player.objectsAlphaFail.GetValue()))
+	} else {
+		player.modePlayer.Draw(player.batch, player.uiCamera.GetProjectionView(), player.ScaledWidth, player.ScaledHeight, player.progressMsF, player.hudGlider.GetValue()*player.objectsAlpha.GetValue()*player.objectsAlphaFail.GetValue())
+	}
 
 	if player.overlay != nil {
 		player.drawOverlayPart(player.overlay.DrawNormal, cursorColors, objectCameras[0], 1)
@@ -916,7 +992,7 @@ func (player *Player) DrawMain(float64) {
 		player.drawOverlayPart(player.overlay.DrawHUD, cursorColors, player.uiCamera.GetProjectionView(), 1)
 	}
 
-	if settings.Playfield.DrawCursors {
+	if player.modePlayer == nil && settings.Playfield.DrawCursors {
 		for _, g := range player.controller.GetCursors() {
 			g.UpdateRenderer()
 		}

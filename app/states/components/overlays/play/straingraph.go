@@ -53,6 +53,9 @@ type StrainGraph struct {
 	outlineWidth  float64
 	innerOpacity  float64
 	innerDarkness float64
+
+	hasOverrideY bool
+	overrideY    float64
 }
 
 func NewStrainGraph(beatMap *beatmap.BeatMap, peaks api.StrainPeaks, countFromZero, countTrueEnd bool) *StrainGraph {
@@ -99,6 +102,15 @@ func NewStrainGraph(beatMap *beatmap.BeatMap, peaks api.StrainPeaks, countFromZe
 	graph.rightSprite.SetCutOrigin(vector.CentreRight)
 
 	return graph
+}
+
+func (graph *StrainGraph) SetBaseLine(baseLine float64) {
+	graph.baseLine = baseLine
+}
+
+func (graph *StrainGraph) SetOverrideY(y float64) {
+	graph.hasOverrideY = true
+	graph.overrideY = y
 }
 
 func (graph *StrainGraph) SetTimes(start, end float64) {
@@ -150,6 +162,10 @@ func (graph *StrainGraph) generateCurve() curves.Curve {
 
 	if graph.countTrueEnd && graph.trueEndTime > graph.strainEndTime {
 		points = append(points, vector.NewVec2f(float32(graph.trueEndTime), float32(graph.strains.Total[len(graph.strains.Total)-1]-graph.baseLine)))
+	}
+
+	if graph.maxStrain <= 0 {
+		graph.maxStrain = 1
 	}
 
 	return curves.NewMonotoneCubic(points)
@@ -275,7 +291,11 @@ func (graph *StrainGraph) Draw(batch *batch.QuadBatch, alpha float64) {
 	batch.SetColor(1, 1, 1, sgAlpha)
 
 	origin := vector.ParseOrigin(conf.Align).AddS(1, 1).Scl(0.5)
-	basePos := vector.NewVec2d(conf.XPosition, conf.YPosition)
+	posY := conf.YPosition
+	if graph.hasOverrideY {
+		posY = graph.overrideY
+	}
+	basePos := vector.NewVec2d(conf.XPosition, posY)
 
 	pos1 := basePos.Sub(origin.Mult(graph.size))
 	pos2 := pos1.AddS(graph.startProgress*graph.size.X, 0)

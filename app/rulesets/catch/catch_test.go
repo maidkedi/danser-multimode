@@ -1,0 +1,507 @@
+package catch
+
+import (
+	"fmt"
+	"testing"
+
+	"github.com/wieku/danser-go/app/beatmap"
+	"github.com/wieku/danser-go/app/beatmap/difficulty"
+	"github.com/wieku/danser-go/app/beatmap/objects"
+	"github.com/wieku/danser-go/framework/math/vector"
+	rplpa "github.com/wieku/rplpa"
+)
+
+func TestCatcherWidth(t *testing.T) {
+	w4 := CatcherWidth(4)
+	w7 := CatcherWidth(7)
+	if w4 <= 0 {
+		t.Fatalf("CatcherWidth(4) = %f, expected > 0", w4)
+	}
+	if w7 <= 0 {
+		t.Fatalf("CatcherWidth(7) = %f, expected > 0", w7)
+	}
+	if w7 >= w4 {
+		t.Fatalf("expected CatcherWidth(7) < CatcherWidth(4), got %f >= %f", w7, w4)
+	}
+}
+
+func TestLegacyRandomDeterministic(t *testing.T) {
+	r1 := NewLegacyRandom(1337)
+	r2 := NewLegacyRandom(1337)
+	for i := 0; i < 20; i++ {
+		s1 := fmt.Sprintf("%v", r1)
+		s2 := fmt.Sprintf("%v", r2)
+		if s1 != s2 {
+			t.Fatalf("step %d: state %q != state %q", i, s1, s2)
+		}
+	}
+}
+
+func TestCatchAutoplayAndReplay(t *testing.T) {
+	bMap := beatmap.NewBeatMap()
+	bMap.Mode = 2
+	bMap.Diff = difficulty.NewDifficulty(5, 8, 4, 5)
+	obj1 := objects.CreateObject([]string{"100", "192", "500", "1", "0", "0:0:0:0:"})
+	obj2 := objects.CreateObject([]string{"420", "192", "1000", "1", "0", "0:0:0:0:"})
+	bMap.HitObjects = append(bMap.HitObjects, obj1, obj2)
+
+	// Autoplay
+	p := NewCatchPlayer(bMap, nil, "Auto", difficulty.None)
+	if !p.isAutoplay {
+		t.Fatal("expected autoplay with nil replay")
+	}
+	for tm := 0.0; tm <= 1500.0; tm += 10.0 {
+		p.Update(tm)
+	}
+	hud := p.GetHUDState()
+	if hud.Count300 != 2 {
+		t.Fatalf("autoplay Count300 = %d, expected 2", hud.Count300)
+	}
+	if hud.CountMiss != 0 {
+		t.Fatalf("autoplay CountMiss = %d, expected 0", hud.CountMiss)
+	}
+	if hud.Accuracy != 1.0 {
+		t.Fatalf("autoplay Accuracy = %f, expected 1.0", hud.Accuracy)
+	}
+	if hud.Grade != "SS" {
+		t.Fatalf("autoplay Grade = %v, expected SS", hud.Grade)
+	}
+
+	// Replay holding X=100
+	frames := []*rplpa.ReplayData{
+		{Time: 0, MouseX: 100},
+		{Time: 1500, MouseX: 100},
+	}
+	p2 := NewCatchPlayer(bMap, frames, "Replay", difficulty.None)
+	if p2.isAutoplay {
+		t.Fatal("replay should disable autoplay")
+	}
+	for tm := 0.0; tm <= 1500.0; tm += 10.0 {
+		p2.Update(tm)
+	}
+	hud2 := p2.GetHUDState()
+	if hud2.Count300 != 1 {
+		t.Fatalf("replay Count300 = %d, expected 1", hud2.Count300)
+	}
+	if hud2.CountMiss != 1 {
+		t.Fatalf("replay CountMiss = %d, expected 1", hud2.CountMiss)
+	}
+}
+
+func TestCatchCSARModScaling(t *testing.T) {
+	bMap := beatmap.NewBeatMap()
+	bMap.Mode = 2
+	bMap.Diff = difficulty.NewDifficulty(2, 5, 5, 8) // HP=2, CS/OD=5, AR=8
+
+	csNM := effectiveCS(bMap, difficulty.None)
+	csEZ := effectiveCS(bMap, difficulty.Easy)
+	csHR := effectiveCS(bMap, difficulty.HardRock)
+	if csNM != 5 || csEZ != 2.5 || csHR != 6.5 {
+		t.Fatalf("effectiveCS NM/EZ/HR = %v/%v/%v, expected 5/2.5/6.5", csNM, csEZ, csHR)
+	}
+
+	bHigh := beatmap.NewBeatMap()
+	bHigh.Diff = difficulty.NewDifficulty(2, 9, 9, 9)
+	if got := effectiveCS(bHigh, difficulty.HardRock); got != 10 {
+		t.Fatalf("HR effectiveCS clamp = %v, expected 10", got)
+	}
+	pNM := NewCatchPlayer(bMap, nil, "NM", difficulty.None)
+	pEZ := NewCatchPlayer(bMap, nil, "EZ", difficulty.Easy)
+	pHR := NewCatchPlayer(bMap, nil, "HR", difficulty.HardRock)
+	if !(pEZ.preempt > pNM.preempt && pNM.preempt > pHR.preempt) {
+		t.Fatalf("expected preempt EZ > NM > HR, got %v, %v, %v", pEZ.preempt, pNM.preempt, pHR.preempt)
+	}
+	pHighHR := NewCatchPlayer(bHigh, nil, "HR", difficulty.HardRock)
+	if pHighHR.preempt != stablePreempt(10) {
+		t.Fatalf("HR preempt clamp = %v, expected %v", pHighHR.preempt, stablePreempt(10))
+	}
+
+	wEZ := CatcherWidth(csEZ)
+	wNM := CatcherWidth(csNM)
+	wHR := CatcherWidth(csHR)
+	if !(wEZ > wNM && wNM > wHR) {
+		t.Fatalf("expected CatcherWidth EZ > NM > HR, got %v, %v, %v", wEZ, wNM, wHR)
+	}
+}
+
+func TestCatchHRHorizontalWalkDeterminismAndBounds(t *testing.T) {
+	makeMap := func() *beatmap.BeatMap {
+		b := beatmap.NewBeatMap()
+		b.Mode = 2
+		b.Diff = difficulty.NewDifficulty(2, 5, 5, 8)
+		for i := 0; i < 12; i++ {
+			tMs := 500 + i*250
+			x := 50 + (i%5)*100
+			b.HitObjects = append(b.HitObjects,
+				objects.CreateObject([]string{fmt.Sprintf("%d", x), "192", fmt.Sprintf("%d", tMs), "1", "0", "0:0:0:0:"}))
+		}
+		return b
+	}
+
+	nm := ConvertBeatmap(makeMap(), difficulty.None)
+	hr1 := ConvertBeatmap(makeMap(), difficulty.HardRock)
+	hr2 := ConvertBeatmap(makeMap(), difficulty.HardRock)
+
+	if len(hr1) != len(nm) || len(hr2) != len(nm) {
+		t.Fatalf("object count mismatch: nm=%d hr1=%d hr2=%d", len(nm), len(hr1), len(hr2))
+	}
+
+	shifted := 0
+	for i := range hr1 {
+		if hr1[i].X != hr2[i].X {
+			t.Fatalf("HR walk not deterministic at %d: %v != %v", i, hr1[i].X, hr2[i].X)
+		}
+		if hr1[i].X < 0 || hr1[i].X > 512 {
+			t.Fatalf("HR fruit X out of bounds at %d: %v", i, hr1[i].X)
+		}
+		if hr1[i].X != nm[i].X {
+			shifted++
+		}
+	}
+	if shifted == 0 {
+		t.Fatal("expected HR horizontal walk to shift at least one fruit X")
+	}
+}
+
+func TestCatchRelaxSDPFNF(t *testing.T) {
+	makeTwoFruitMap := func() *beatmap.BeatMap {
+		b := beatmap.NewBeatMap()
+		b.Mode = 2
+		b.Diff = difficulty.NewDifficulty(1, 4, 4, 8)
+		b.HitObjects = append(b.HitObjects,
+			objects.CreateObject([]string{"100", "192", "500", "1", "0", "0:0:0:0:"}),
+			objects.CreateObject([]string{"400", "192", "1000", "1", "0", "0:0:0:0:"}),
+		)
+		return b
+	}
+
+	// Relax (RX): follows replay cursor X directly to catch both fruits.
+	rxFrames := []*rplpa.ReplayData{
+		{Time: 0, MouseX: 100},
+		{Time: 500, MouseX: 100},
+		{Time: 500, MouseX: 400},
+		{Time: 500, MouseX: 400},
+	}
+	pRX := NewCatchPlayer(makeTwoFruitMap(), rxFrames, "RX", difficulty.Relax)
+	for tm := 0.0; tm <= 1500.0; tm += 10.0 {
+		pRX.Update(tm)
+	}
+	if pRX.GetHUDState().Count300 != 2 {
+		t.Fatalf("RX expected 2 caught fruits, got %d", pRX.GetHUDState().Count300)
+	}
+
+	// SuddenDeath (SD): fails on fruit miss.
+	missFrames := []*rplpa.ReplayData{
+		{Time: 0, MouseX: 10},
+		{Time: 1500, MouseX: 10},
+	}
+	pSD := NewCatchPlayer(makeTwoFruitMap(), missFrames, "SD", difficulty.SuddenDeath)
+	for tm := 0.0; tm <= 1200.0; tm += 10.0 {
+		pSD.Update(tm)
+	}
+	if !pSD.failed {
+		t.Fatal("SD should fail on fruit miss")
+	}
+
+	// NoFail (NF): survives all misses.
+	pNF := NewCatchPlayer(makeTwoFruitMap(), missFrames, "NF", difficulty.NoFail)
+	for tm := 0.0; tm <= 1200.0; tm += 10.0 {
+		pNF.Update(tm)
+	}
+	if pNF.failed {
+		t.Fatal("NF should never fail")
+	}
+}
+
+func TestCatchHiddenAndFlashlightVisuals(t *testing.T) {
+	if a := catchHiddenAlpha(0.2); a != 1.0 {
+		t.Fatalf("catchHiddenAlpha(0.2) = %v, expected 1.0", a)
+	}
+	if a := catchHiddenAlpha(0.9); a != 0.0 {
+		t.Fatalf("catchHiddenAlpha(0.9) = %v, expected 0.0", a)
+	}
+	mid1 := catchHiddenAlpha(0.50)
+	mid2 := catchHiddenAlpha(0.62)
+	if !(mid1 < 1.0 && mid1 > mid2 && mid2 > 0.0) {
+		t.Fatalf("expected strictly decreasing HD fade, got mid1=%v mid2=%v", mid1, mid2)
+	}
+
+	r0 := catchFlashlightRadius(0)
+	r100 := catchFlashlightRadius(150)
+	r200 := catchFlashlightRadius(250)
+	if r0 != flFullRadius || r100 != flMediumRadius || r200 != flNarrowRadius {
+		t.Fatalf("catchFlashlightRadius(0/150/250) = %v/%v/%v, expected %v/%v/%v",
+			r0, r100, r200, flFullRadius, flMediumRadius, flNarrowRadius)
+	}
+}
+
+func TestCatchPileDropOffOnMiss(t *testing.T) {
+	b := beatmap.NewBeatMap()
+	b.Mode = 2
+	b.Diff = difficulty.NewDifficulty(1, 4, 4, 8)
+	b.HitObjects = append(b.HitObjects,
+		objects.CreateObject([]string{"100", "192", "400", "1", "0", "0:0:0:0:"}),
+		objects.CreateObject([]string{"480", "192", "800", "1", "0", "0:0:0:0:"}),
+	)
+	frames := []*rplpa.ReplayData{
+		{Time: 0, MouseX: 100},
+		{Time: 1000, MouseX: 100},
+	}
+	p := NewCatchPlayer(b, frames, "PileTest", difficulty.NoFail)
+	for tm := 0.0; tm <= 500.0; tm += 10.0 {
+		p.Update(tm)
+	}
+	if p.GetHUDState().Count300 != 1 {
+		t.Fatalf("expected 1 caught fruit after catching first fruit, got %d", p.GetHUDState().Count300)
+	}
+	for tm := 510.0; tm <= 900.0; tm += 10.0 {
+		p.Update(tm)
+	}
+	if len(p.particles) == 0 {
+		t.Fatal("expected drop-off/explosion particles after missing second fruit")
+	}
+}
+
+func TestCatchConvertStandardEZTimingAndHyperDash(t *testing.T) {
+	b := beatmap.NewBeatMap()
+	b.Mode = 0 // osu!standard convert
+	b.Diff = difficulty.NewDifficulty(4, 5, 4, 8)
+	b.HitObjects = append(b.HitObjects,
+		objects.CreateObject([]string{"40", "192", "1000", "1", "0", "0:0:0:0:"}),
+		objects.CreateObject([]string{"480", "192", "1200", "1", "0", "0:0:0:0:"}),
+		objects.CreateObject([]string{"256", "192", "2000", "8", "0", "3000"}),
+	)
+
+	nm := ConvertBeatmap(b, difficulty.None)
+	ez := ConvertBeatmap(b, difficulty.Easy)
+
+	// Easy must NEVER halve object timestamps (it only halves CS/AR/OD/HP).
+	if len(nm) != len(ez) || len(nm) < 3 {
+		t.Fatalf("unexpected converted count nm=%d ez=%d", len(nm), len(ez))
+	}
+	if nm[0].Time != 1000 || ez[0].Time != 1000 {
+		t.Fatalf("EZ altered timestamp: nm=%v ez=%v, want 1000", nm[0].Time, ez[0].Time)
+	}
+
+	// 40 -> 480 in 200ms is 440px > dash reach (~250px) -> must trigger HyperDash on fruit 0.
+	if !nm[0].HyperDash {
+		t.Fatalf("expected fruit 0 to be HyperDash (dist=440 in 200ms)")
+	}
+
+	// Spinner at 2000..3000 must produce ObjBanana objects, none marked HyperDash.
+	bananas := 0
+	for _, o := range nm {
+		if o.Type == ObjBanana {
+			bananas++
+			if o.HyperDash {
+				t.Fatal("bananas must never be marked HyperDash")
+			}
+		}
+	}
+	if bananas == 0 {
+		t.Fatal("expected standard spinner to convert into BananaShower")
+	}
+}
+
+func TestCatchDTHTReplaySync(t *testing.T) {
+	makeMap := func() *beatmap.BeatMap {
+		b := beatmap.NewBeatMap()
+		b.Mode = 2
+		b.Diff = difficulty.NewDifficulty(4, 5, 4, 8)
+		b.HitObjects = append(b.HitObjects,
+			objects.CreateObject([]string{"100", "192", "1000", "1", "0", "0:0:0:0:"}),
+			objects.CreateObject([]string{"420", "192", "2000", "1", "0", "0:0:0:0:"}),
+		)
+		return b
+	}
+	frames := []*rplpa.ReplayData{
+		{Time: 0, MouseX: 100},
+		{Time: 1000, MouseX: 100},
+		{Time: 1000, MouseX: 420},
+		{Time: 500, MouseX: 420},
+	}
+
+	for _, tc := range []struct {
+		name string
+		mod  difficulty.Modifier
+	}{
+		{"DT", difficulty.DoubleTime},
+		{"NC", difficulty.Nightcore},
+		{"HT", difficulty.HalfTime},
+	} {
+		p := NewCatchPlayer(makeMap(), frames, tc.name, tc.mod)
+		for tm := 0.0; tm <= 2500.0; tm += 10.0 {
+			p.Update(tm)
+		}
+		hud := p.GetHUDState()
+		if hud.Count300 != 2 || hud.CountMiss != 0 {
+			t.Fatalf("%s replay desync: Count300=%d CountMiss=%d, want 2/0", tc.name, hud.Count300, hud.CountMiss)
+		}
+		if hud.Accuracy != 1.0 {
+			t.Fatalf("%s accuracy=%v, want 1.0", tc.name, hud.Accuracy)
+		}
+	}
+}
+
+func TestCatchRelaxReplayAndLiveCursor(t *testing.T) {
+	makeMap := func() *beatmap.BeatMap {
+		b := beatmap.NewBeatMap()
+		b.Mode = 2
+		b.Diff = difficulty.NewDifficulty(2, 4, 4, 8)
+		b.HitObjects = append(b.HitObjects,
+			objects.CreateObject([]string{"90", "192", "500", "1", "0", "0:0:0:0:"}),
+			objects.CreateObject([]string{"430", "192", "1000", "1", "0", "0:0:0:0:"}),
+		)
+		return b
+	}
+
+	// RX replay: catcherX must follow replay X (not stay stuck at 256).
+	rxFrames := []*rplpa.ReplayData{
+		{Time: 0, MouseX: 90},
+		{Time: 500, MouseX: 90},
+		{Time: 500, MouseX: 430},
+		{Time: 500, MouseX: 430},
+	}
+	pReplay := NewCatchPlayer(makeMap(), rxFrames, "RXReplay", difficulty.Relax)
+	pReplay.Update(500)
+	if pReplay.catcherX != 90 {
+		t.Fatalf("RX replay catcherX at 500ms = %v, want 90", pReplay.catcherX)
+	}
+	pReplay.Update(1000)
+	if pReplay.catcherX != 430 {
+		t.Fatalf("RX replay catcherX at 1000ms = %v, want 430", pReplay.catcherX)
+	}
+	if pReplay.GetHUDState().Count300 != 2 {
+		t.Fatalf("RX replay Count300 = %d, want 2", pReplay.GetHUDState().Count300)
+	}
+
+	// Live RX cursor: UpdateRelaxCursor overrides position and catches both fruits.
+	pLive := NewCatchPlayer(makeMap(), nil, "RXLive", difficulty.Relax)
+	pLive.UpdateRelaxCursor(90)
+	pLive.Update(500)
+	pLive.UpdateRelaxCursor(430)
+	pLive.Update(1000)
+	if pLive.GetHUDState().Count300 != 2 {
+		t.Fatalf("RX live cursor Count300 = %d, want 2", pLive.GetHUDState().Count300)
+	}
+}
+
+func TestCatchPerfectDropletMissAndBananaPhysics(t *testing.T) {
+	b := beatmap.NewBeatMap()
+	b.Mode = 2
+	b.Diff = difficulty.NewDifficulty(2, 4, 4, 8)
+	b.HitObjects = append(b.HitObjects,
+		objects.CreateObject([]string{"100", "192", "500", "1", "0", "0:0:0:0:"}),
+	)
+
+	// PF must fail on large droplet miss.
+	p := NewCatchPlayer(b, []*rplpa.ReplayData{{Time: 0, MouseX: 480}, {Time: 1000, MouseX: 480}}, "PF", difficulty.Perfect)
+	p.judgeDroplet(&CatchObject{Type: ObjDroplet, Time: 600, X: 100}, false)
+	if !p.failed {
+		t.Fatal("Perfect (PF) must fail on droplet miss")
+	}
+
+	// Banana shower end must pop particles upward near catcherX with sane angular velocity.
+	p.catcherX = 320
+	p.particles = p.particles[:0]
+	p.bananaShowerEnd(1000)
+	if len(p.particles) != bananaShowerPops {
+		t.Fatalf("expected %d banana particles, got %d", bananaShowerPops, len(p.particles))
+	}
+	for i, pt := range p.particles {
+		if pt.vy <= 0 {
+			t.Fatalf("banana particle %d vy = %v, expected > 0 (upward)", i, pt.vy)
+		}
+		if pt.vrot > 0.05 || pt.vrot < -0.05 {
+			t.Fatalf("banana particle %d vrot = %v rad/ms, expected sane angular speed", i, pt.vrot)
+		}
+	}
+}
+
+func TestCatchDashAtBinarySearch(t *testing.T) {
+	b := beatmap.NewBeatMap()
+	b.Mode = 2
+	b.Diff = difficulty.NewDifficulty(2, 4, 4, 8)
+	b.HitObjects = append(b.HitObjects, objects.CreateObject([]string{"256", "192", "500", "1", "0", "0:0:0:0:"}))
+
+	frames := []*rplpa.ReplayData{
+		{Time: 100, MouseX: 100, KeyPressed: &rplpa.KeyPressed{}},
+		{Time: 200, MouseX: 200, KeyPressed: &rplpa.KeyPressed{LeftClick: true}},
+		{Time: 200, MouseX: 300, KeyPressed: &rplpa.KeyPressed{}},
+	}
+	p := NewCatchPlayer(b, frames, "DashTest", difficulty.None)
+	if p.dashAt(50) {
+		t.Fatal("dashAt(50) before first frame should be false")
+	}
+	if p.dashAt(150) {
+		t.Fatal("dashAt(150) should be false")
+	}
+	if !p.dashAt(300) || !p.dashAt(450) {
+		t.Fatal("dashAt(300..450) should be true")
+	}
+	if p.dashAt(500) || p.dashAt(900) {
+		t.Fatal("dashAt(500+) should be false")
+	}
+}
+
+func TestCatchJuiceStreamLegacyLastTick(t *testing.T) {
+	// Short 110ms slider: LegacyLastTick = endTime - 36 = start + 74 <= 80ms -> 0 tiny droplets.
+	bShort := beatmap.NewBeatMap()
+	bShort.Mode = 2
+	bShort.Diff = difficulty.NewDifficulty(4, 5, 4, 8)
+	bShort.Timings.TickRate = 1
+	sShort := &objects.Slider{
+		HitObject:   &objects.HitObject{StartTime: 1000, EndTime: 1110},
+		RepeatCount: 1,
+		ScorePoints: []objects.TickPoint{{Time: 1110, LastPoint: true}},
+	}
+	sShort.PositionDelegate = func(tm float64) vector.Vector2f { return vector.NewVec2f(200, 192) }
+	bShort.HitObjects = append(bShort.HitObjects, sShort)
+
+	shortObjs := ConvertBeatmap(bShort, difficulty.None)
+	tinyShort := 0
+	for _, o := range shortObjs {
+		if o.Type == ObjTinyDroplet {
+			tinyShort++
+		}
+	}
+	if tinyShort != 0 {
+		t.Fatalf("110ms slider expected 0 tiny droplets (74ms <= 80ms after -36ms LegacyLastTick), got %d", tinyShort)
+	}
+
+	// 300ms slider with 1 tick at 1125ms: ScorePoints tick -> 1 ObjDroplet;
+	// 1000->1125 (125ms) yields 1 tiny, 1125->1264 (LegacyLastTick=1300-36, 139ms) yields 1 tiny, 0 after 1264.
+	bLong := beatmap.NewBeatMap()
+	bLong.Mode = 2
+	bLong.Diff = difficulty.NewDifficulty(4, 5, 4, 8)
+	bLong.Timings.TickRate = 1
+	sLong := &objects.Slider{
+		HitObject:   &objects.HitObject{StartTime: 1000, EndTime: 1300},
+		RepeatCount: 1,
+		ScorePoints: []objects.TickPoint{
+			{Time: 1125},
+			{Time: 1300, LastPoint: true},
+		},
+	}
+	sLong.PositionDelegate = func(tm float64) vector.Vector2f { return vector.NewVec2f(200, 192) }
+	bLong.HitObjects = append(bLong.HitObjects, sLong)
+
+	longObjs := ConvertBeatmap(bLong, difficulty.None)
+	var fruits, droplets, tinys int
+	for _, o := range longObjs {
+		switch o.Type {
+		case ObjFruit:
+			fruits++
+		case ObjDroplet:
+			droplets++
+		case ObjTinyDroplet:
+			tinys++
+			if o.Time >= 1264 {
+				t.Fatalf("tiny droplet at %.1f must not spawn after LegacyLastTick (1264)", o.Time)
+			}
+		}
+	}
+	if fruits != 2 || droplets != 1 || tinys != 2 {
+		t.Fatalf("300ms slider got fruits=%d droplets=%d tinys=%d, want 2/1/2", fruits, droplets, tinys)
+	}
+}

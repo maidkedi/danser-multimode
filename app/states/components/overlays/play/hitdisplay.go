@@ -47,7 +47,47 @@ func NewHitDisplay(ruleset *osu.OsuRuleSet, cursor *graphics.Cursor) *HitDisplay
 	return aSprite
 }
 
+// NewMultiModeHitDisplay creates a HitDisplay fed directly via UpdateCounts
+// (reusing danser's exact settings.Gameplay.HitCounter layout & styling).
+func NewMultiModeHitDisplay() *HitDisplay {
+	return &HitDisplay{
+		fnt:              font.GetFont("HUDFont"),
+		hit300Text:       "0",
+		hit100Text:       "0",
+		hit50Text:        "0",
+		hitMissText:      "0",
+		sliderBreaksText: "0",
+	}
+}
+
+// UpdateCounts updates displayed hit counts directly without an osu!standard ruleset.
+func (sprite *HitDisplay) UpdateCounts(c300, c100, c50, cMiss, cSB uint) {
+	if sprite.hit300 != c300 {
+		sprite.hit300 = c300
+		sprite.hit300Text = strconv.Itoa(int(c300))
+	}
+	if sprite.hit100 != c100 {
+		sprite.hit100 = c100
+		sprite.hit100Text = strconv.Itoa(int(c100))
+	}
+	if sprite.hit50 != c50 {
+		sprite.hit50 = c50
+		sprite.hit50Text = strconv.Itoa(int(c50))
+	}
+	if sprite.hitMiss != cMiss {
+		sprite.hitMiss = cMiss
+		sprite.hitMissText = strconv.Itoa(int(cMiss))
+	}
+	if sprite.sliderBreaks != cSB {
+		sprite.sliderBreaks = cSB
+		sprite.sliderBreaksText = strconv.Itoa(int(cSB))
+	}
+}
+
 func (sprite *HitDisplay) Update(_ float64) {
+	if sprite.ruleset == nil {
+		return
+	}
 	score := sprite.ruleset.GetScore(sprite.cursor)
 
 	if sprite.hit300 != score.Count300 {

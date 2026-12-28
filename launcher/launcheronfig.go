@@ -27,6 +27,7 @@ var launcherConfig = &launcherConf{
 	ShowJSONPaths:    false,
 	CurrentMode:      CursorDance,
 	CurrentPMode:     Watch,
+	CurrentGameMode:  GameModeStandard,
 }
 
 type launcherConf struct {
@@ -44,6 +45,7 @@ type launcherConf struct {
 	LastKnockoutPath string
 	CurrentMode      Mode
 	CurrentPMode     PMode
+	CurrentGameMode  GameMode
 }
 
 func loadLauncherConfig() {
@@ -87,6 +89,7 @@ func loadLauncherConfig() {
 
 	launcherConfig.CurrentMode = mutils.Clamp(launcherConfig.CurrentMode, CursorDance, Play)
 	launcherConfig.CurrentPMode = mutils.Clamp(launcherConfig.CurrentPMode, Watch, Screenshot)
+	launcherConfig.CurrentGameMode = mutils.Clamp(launcherConfig.CurrentGameMode, GameModeStandard, GameModeMania)
 
 	saveLauncherConfig()
 }

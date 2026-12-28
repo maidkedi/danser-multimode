@@ -22,11 +22,15 @@ func commonParse(data []string, extraIndex int) *HitObject {
 
 	startPos := vector.NewVec2f(float32(x), float32(y))
 
+	hitSound, _ := strconv.Atoi(data[4])
+
 	hitObject := &HitObject{
 		StartPosRaw:   startPos,
 		EndPosRaw:     startPos,
 		StartTime:     time,
 		EndTime:       time,
+		RawType:       int(objType),
+		HitSound:      hitSound,
 		HitObjectID:   -1,
 		NewCombo:      (objType & 4) == 4,
 		ColorOffset:   (objType >> 4) & 7,

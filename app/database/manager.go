@@ -173,10 +173,10 @@ func LoadBeatmaps(skipDatabaseCheck bool, importListener ImportListener) []*beat
 
 	allMaps := loadBeatmapsFromDatabase()
 
-	stdMaps := make([]*beatmap.BeatMap, 0, len(allMaps)/2)
+	stdMaps := make([]*beatmap.BeatMap, 0, len(allMaps))
 
 	for _, b := range allMaps {
-		if b.Mode == 0 {
+		if b.Mode >= 0 && b.Mode <= 3 {
 			stdMaps = append(stdMaps, b)
 		}
 	}

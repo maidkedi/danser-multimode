@@ -19,6 +19,8 @@ func CreateObject(data []string) IHitObject {
 		if sl := NewSlider(data); sl != nil {
 			return sl
 		}
+	} else if (objType & LONGNOTE) > 0 {
+		return NewHoldNote(data)
 	}
 
 	return nil

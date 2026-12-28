@@ -39,7 +39,7 @@ var skinPath string
 var skinCache []string
 
 func (d *defaultsFactory) SkinOptions() []string {
-	if General.GetSkinsDir() != skinPath {
+	if len(skinCache) == 0 || General.GetSkinsDir() != skinPath {
 		skinPath = General.GetSkinsDir()
 
 		skinCache = []string{}
@@ -48,7 +48,11 @@ func (d *defaultsFactory) SkinOptions() []string {
 		if err == nil {
 			for _, f := range fs {
 				if f.IsDir() {
-					skinCache = append(skinCache, filepath.Base(f.Name()))
+					name := filepath.Base(f.Name())
+					if name == "default" || name == "osu-default" {
+						continue
+					}
+					skinCache = append(skinCache, name)
 				}
 			}
 
@@ -57,7 +61,7 @@ func (d *defaultsFactory) SkinOptions() []string {
 			})
 		}
 
-		skinCache = append([]string{"default"}, skinCache...)
+		skinCache = append([]string{"default", "osu-default"}, skinCache...)
 	}
 
 	return skinCache
