@@ -17,8 +17,9 @@ import (
 var _ multimode.ModePlayer = (*TaikoPlayer)(nil)
 
 const (
-	flyDuration    = 350.0
+	flyDuration    = 400.0
 	hitBurstTime   = 180.0
+	swellClearFade = 280.0
 	popupFade      = 260.0
 	popupRise      = 0.015
 	popupPop       = 90.0
@@ -94,6 +95,9 @@ func (p *TaikoPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 	receptorX := barSplit + trackH*0.48
 	baseRadius := trackH * 0.285
 
+	curScroll := scrollPosAt(p.scrollTimeline, time)
+	scrollScale := speedMult * (height / 480.0)
+
 	if showPippidon {
 		drawPippidon(b, barSplit, trackY, trackH, time, alpha, p)
 	}
@@ -101,17 +105,18 @@ func (p *TaikoPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 	drawKiaiGlow(b, width, barSplit, trackY, trackH, time, alpha, kiaiFlash, p)
 	drawReceptor(b, receptorX, trackY, baseRadius, p, time, alpha)
 	if showBarlines {
-		drawBarlines(b, p, time, barSplit, trackY, trackH, width, height, receptorX, speedMult, alpha)
+		drawBarlines(b, p, curScroll, scrollScale, barSplit, trackY, trackH, width, receptorX, alpha)
 	}
-	drawNotes(b, p, time, barSplit, receptorX, trackY, baseRadius, width, height, speedMult, alpha)
+	drawNotes(b, p, time, curScroll, scrollScale, barSplit, receptorX, trackY, baseRadius, width, alpha)
 	drawDrum(b, barSplit, drumX, trackY, trackH, baseRadius, p, time, alpha)
 	if showDrumCombo {
-		drawCombo(b, drumX, trackY, trackH, alpha, p)
+		drawCombo(b, drumX, trackY, trackH, time, alpha, p)
 	}
 	if showHitArcs {
 		drawFlyingNotes(b, p, receptorX, trackY, baseRadius, width, height, time, alpha)
 	}
 	drawFL(b, width, trackY, trackH, receptorX, alpha, p.combo, p.mods)
+	drawActiveSwells(b, p, time, width, height, alpha)
 	drawPopups(b, p, time, receptorX, trackY, trackH, alpha)
 }
 
@@ -163,26 +168,29 @@ func drawPippidon(b *batch.QuadBatch, barSplit, trackY, trackH, time, alpha floa
 	multimode.DrawSkinTextureFlipped(b, rg, cx-mascotW/2, cy-mascotH/2, mascotW, mascotH, false, false, shade(colWhite, alpha))
 }
 
-// drawKiaiGlow lays a subtle warm amber glow over the conveyor during kiai.
+// drawKiaiGlow lays a beat-pulsed glow over the conveyor during kiai.
 func drawKiaiGlow(b *batch.QuadBatch, width, barSplit, trackY, trackH, time, alpha float64, kiaiFlash bool, p *TaikoPlayer) {
-	if !kiaiFlash || p.bMap == nil || p.bMap.Timings == nil || !p.bMap.Timings.HasPoints() {
-		return
-	}
-	if !p.bMap.Timings.GetPointAt(time).Kiai {
+	if !kiaiFlash || !p.isKiaiAt(time) {
 		return
 	}
 
+	pulse := 0.5
+	if bl := p.bMap.Timings.GetPointAt(time).GetBaseBeatLength(); bl > 0 {
+		phase := math.Mod(math.Max(0, time), bl) / bl
+		pulse = 1.0 - phase
+	}
+
 	top := trackY - trackH/2
-	if multimode.DrawSkinTextureRect(b, "taiko-bar-right-glow", barSplit, top, width-barSplit, trackH, shade(colKiaiGlow, alpha*0.18)) {
+	if multimode.DrawSkinTextureRect(b, "taiko-bar-right-glow", barSplit, top, width-barSplit, trackH, shade(colWhite, alpha*(0.38+0.27*pulse))) {
 		return
 	}
-	multimode.DrawRect(b, barSplit, top, width-barSplit, trackH, shade(colKiaiGlow, alpha*0.14))
+	multimode.DrawRect(b, barSplit, top, width-barSplit, trackH, shade(colKiaiGlow, alpha*(0.12+0.08*pulse)))
 }
 
 // drawCombo renders the combo counter inside the left drum, preferring skin fonts.
 // The batch transform and colour are always reset first so the counter is never
 // faded by whatever the previous draw call left behind.
-func drawCombo(b *batch.QuadBatch, drumX, trackY, trackH, alpha float64, p *TaikoPlayer) {
+func drawCombo(b *batch.QuadBatch, drumX, trackY, trackH, time, alpha float64, p *TaikoPlayer) {
 	if p.combo <= 0 {
 		return
 	}
@@ -194,6 +202,9 @@ func drawCombo(b *batch.QuadBatch, drumX, trackY, trackH, alpha float64, p *Taik
 
 	text := strconv.FormatInt(p.combo, 10)
 	size := trackH * 0.26
+	if age := time - p.lastHitTime; age >= 0 && age < 90.0 {
+		size *= 1.0 + 0.14*(1.0-age/90.0)
+	}
 
 	b.ResetTransform()
 
@@ -256,23 +267,24 @@ func drawDrum(b *batch.QuadBatch, barSplit, drumX, trackY, trackH, radius float6
 	if hasBarLeft {
 		// In osu!stable, taiko-drum-outer is the RIGHT rim half (flipX=true for
 		// left Kat, false for right Kat) and taiko-drum-inner is the LEFT center
-		// half (flipX=false for left Don, true for right Don).
-		halfW := barSplit * 0.5
+		// half (flipX=false for left Don, true for right Don). Anchor both halves
+		// flush against the vertical center seam (drumX) so custom aspect ratios
+		// never leave a seam gap.
 		if lKat {
 			a := alpha * (1.0 - (time-p.leftKatTime)/hitBurstTime)
-			multimode.DrawSkinTextureFitFlip(b, "taiko-drum-outer", barSplit*0.25, trackY, halfW, trackH, true, shade(colWhite, a))
+			drawDrumHalf(b, "taiko-drum-outer", drumX, top, trackH, true, true, shade(colWhite, a))
 		}
 		if rKat {
 			a := alpha * (1.0 - (time-p.rightKatTime)/hitBurstTime)
-			multimode.DrawSkinTextureFitFlip(b, "taiko-drum-outer", barSplit*0.75, trackY, halfW, trackH, false, shade(colWhite, a))
+			drawDrumHalf(b, "taiko-drum-outer", drumX, top, trackH, false, false, shade(colWhite, a))
 		}
 		if lDon {
 			a := alpha * (1.0 - (time-p.leftDonTime)/hitBurstTime)
-			multimode.DrawSkinTextureFitFlip(b, "taiko-drum-inner", barSplit*0.25, trackY, halfW, trackH, false, shade(colWhite, a))
+			drawDrumHalf(b, "taiko-drum-inner", drumX, top, trackH, true, false, shade(colWhite, a))
 		}
 		if rDon {
 			a := alpha * (1.0 - (time-p.rightDonTime)/hitBurstTime)
-			multimode.DrawSkinTextureFitFlip(b, "taiko-drum-inner", barSplit*0.75, trackY, halfW, trackH, true, shade(colWhite, a))
+			drawDrumHalf(b, "taiko-drum-inner", drumX, top, trackH, false, true, shade(colWhite, a))
 		}
 		return
 	}
@@ -298,6 +310,21 @@ func drawDrum(b *batch.QuadBatch, barSplit, drumX, trackY, trackH, radius float6
 	}
 	multimode.DrawCircle(b, drumX, trackY, inner, shade(innerCol, innerAlpha))
 	multimode.DrawRing(b, drumX, trackY, inner*drumInnerRatio, 2.5, shade(colWhite, alpha*0.6))
+}
+
+// drawDrumHalf renders a half-drum flash texture flush against seamX (left side
+// ends at seamX, right side starts at seamX) preserving native aspect ratio.
+func drawDrumHalf(b *batch.QuadBatch, name string, seamX, top, trackH float64, onLeft, flipX bool, col color2.Color) {
+	rg := skin.GetTexture(name)
+	if rg == nil || rg.Width <= 0 || rg.Height <= 0 {
+		return
+	}
+	w := trackH * (float64(rg.Width) / float64(rg.Height))
+	x := seamX
+	if onLeft {
+		x = seamX - w
+	}
+	multimode.DrawSkinTextureFlipped(b, rg, x, top, w, trackH, flipX, false, col)
 }
 
 // drawReceptor renders the osu!stable hit zone (translucent taikohitcircle +
@@ -354,14 +381,9 @@ func maxTime(times ...float64) float64 {
 	return best
 }
 
-// noteX converts a note time to a screen X offset relative to the receptor
-// using osu!px/ms scaled by height/480.
-func noteX(noteTime, time, speed, height float64) float64 {
-	return (noteTime - time) * speed * (height / 480.0)
-}
-
-// drawBarlines renders barlines right-to-left so nearer ones overlap.
-func drawBarlines(b *batch.QuadBatch, p *TaikoPlayer, time, barSplit, trackY, trackH, width, height, receptorX, speedMult float64, alpha float64) {
+// drawBarlines renders barlines right-to-left using the shared dynamic SV+BPM
+// scroll timeline so barlines stay 100% locked to beats across SV/BPM changes.
+func drawBarlines(b *batch.QuadBatch, p *TaikoPlayer, curScroll, scrollScale, barSplit, trackY, trackH, width, receptorX, alpha float64) {
 	inset := trackH * 0.04
 	top := trackY - trackH/2 + inset
 	bot := trackY + trackH/2 - inset
@@ -370,7 +392,7 @@ func drawBarlines(b *batch.QuadBatch, p *TaikoPlayer, time, barSplit, trackY, tr
 
 	for i := len(p.barlines) - 1; i >= 0; i-- {
 		bl := p.barlines[i]
-		x := receptorX + noteX(bl.Time, time, bl.ScrollSpeed*speedMult, height)
+		x := receptorX + (bl.ScrollPos-curScroll)*scrollScale
 		if x < barSplit || x > width {
 			continue
 		}
@@ -412,8 +434,10 @@ func hdFade(x, receptorX, width float64, hd bool) float64 {
 	return t
 }
 
-// drawNotes renders unjudged notes back-to-front (latest first).
-func drawNotes(b *batch.QuadBatch, p *TaikoPlayer, time, barSplit, receptorX, trackY, radius, width, height, speedMult float64, alpha float64) {
+// drawNotes renders unjudged conveyor notes back-to-front (latest first) using
+// the dynamic SV+BPM scroll timeline. Active swells render above the conveyor
+// in drawActiveSwells.
+func drawNotes(b *batch.QuadBatch, p *TaikoPlayer, time, curScroll, scrollScale, barSplit, receptorX, trackY, radius, width, alpha float64) {
 	hd := p.mods.Active(difficulty.Hidden)
 
 	for i := len(p.notes) - 1; i >= 0; i-- {
@@ -422,7 +446,7 @@ func drawNotes(b *batch.QuadBatch, p *TaikoPlayer, time, barSplit, receptorX, tr
 			continue
 		}
 
-		x := receptorX + noteX(n.StartTime, time, n.ScrollSpeed*speedMult, height)
+		x := receptorX + (n.StartScroll-curScroll)*scrollScale
 
 		switch n.Type {
 		case NoteDon, NoteKat:
@@ -432,7 +456,7 @@ func drawNotes(b *batch.QuadBatch, p *TaikoPlayer, time, barSplit, receptorX, tr
 			drawHitNote(b, n, x, trackY, radius, alpha*hdFade(x, receptorX, width, hd))
 
 		case NoteDrumroll:
-			endX := receptorX + noteX(n.EndTime, time, n.ScrollSpeed*speedMult, height)
+			endX := receptorX + (n.EndScroll-curScroll)*scrollScale
 			if endX < barSplit-radius*2 || x > width+radius*3 {
 				continue
 			}
@@ -440,10 +464,22 @@ func drawNotes(b *batch.QuadBatch, p *TaikoPlayer, time, barSplit, receptorX, tr
 			if hd && time < n.StartTime {
 				rollAlpha *= hdFade(x, receptorX, width, true)
 			}
-			drawDrumroll(b, x, endX, trackY, radius, n.IsBig, rollAlpha)
+			hitFlash := 0.0
+			if n.Hits > 0 && time-n.HitTime >= 0 && time-n.HitTime < 120.0 {
+				hitFlash = 1.0 - (time-n.HitTime)/120.0
+			}
+			drawDrumroll(b, x, endX, trackY, radius, n.IsBig, hitFlash, rollAlpha)
 
 		case NoteSwell:
-			drawSwell(b, n, time, x, barSplit, trackY, radius, width, height, alpha)
+			if time < n.StartTime && x >= barSplit && x <= width+radius*2 {
+				size := radius * 2.1
+				if !multimode.DrawSkinTextureFit(b, "spinner-warning", x, trackY, size, size, shade(colWhite, alpha)) {
+					if !multimode.DrawSkinTextureFit(b, "spinner-circle", x, trackY, size, size, shade(colSwell, alpha)) {
+						multimode.DrawCircle(b, x, trackY, radius*0.95, shade(colSwell, alpha*0.85))
+						multimode.DrawRing(b, x, trackY, radius*1.05, 3, shade(colWhite, alpha*0.85))
+					}
+				}
+			}
 		}
 	}
 }
@@ -463,7 +499,13 @@ func drawHitNote(b *batch.QuadBatch, n *TaikoNote, x, trackY, radius float64, al
 	}
 
 	if multimode.DrawSkinTexture(b, texName, x, trackY, size, size, shade(col, alpha)) {
-		multimode.DrawSkinTexture(b, texName+"overlay", x, trackY, size, size, shade(colWhite, alpha*0.9))
+		if !multimode.DrawSkinTexture(b, texName+"overlay", x, trackY, size, size, shade(colWhite, alpha*0.9)) && n.IsBig {
+			multimode.DrawSkinTexture(b, "taikohitcircleoverlay", x, trackY, size, size, shade(colWhite, alpha*0.9))
+		}
+		return
+	}
+	if n.IsBig && multimode.DrawSkinTexture(b, "taikohitcircle", x, trackY, size, size, shade(col, alpha)) {
+		multimode.DrawSkinTexture(b, "taikohitcircleoverlay", x, trackY, size, size, shade(colWhite, alpha*0.9))
 		return
 	}
 
@@ -478,7 +520,7 @@ func drawHitNote(b *batch.QuadBatch, n *TaikoNote, x, trackY, radius float64, al
 
 // drawDrumroll renders a drumroll body between its head and tail using
 // osu!stable's hyphenated taiko-roll-middle / taiko-roll-end textures.
-func drawDrumroll(b *batch.QuadBatch, startX, endX, trackY, radius float64, isBig bool, alpha float64) {
+func drawDrumroll(b *batch.QuadBatch, startX, endX, trackY, radius float64, isBig bool, hitFlash, alpha float64) {
 	if endX < startX {
 		startX, endX = endX, startX
 	}
@@ -490,15 +532,25 @@ func drawDrumroll(b *batch.QuadBatch, startX, endX, trackY, radius float64, isBi
 		headTex = "taikobigcircle"
 	}
 	bodyW := math.Max(1.0, endX-startX)
+	rollCol := colRoll
+	if hitFlash > 0 {
+		// Warm fiery brighten on each drumroll hit.
+		rollCol = color2.NewRGBA(
+			colRoll.R+(1.0-colRoll.R)*float32(hitFlash)*0.5,
+			colRoll.G+(0.88-colRoll.G)*float32(hitFlash)*0.5,
+			colRoll.B+(0.35-colRoll.B)*float32(hitFlash)*0.5,
+			1,
+		)
+	}
 
-	if multimode.DrawSkinTextureRect(b, "taiko-roll-middle", startX, trackY-th/2, bodyW, th, shade(colRoll, alpha)) {
+	if multimode.DrawSkinTextureRect(b, "taiko-roll-middle", startX, trackY-th/2, bodyW, th, shade(rollCol, alpha)) {
 		endW := th * 0.5
 		if ew, eh, ok := multimode.GetSkinTextureSize("taiko-roll-end"); ok && eh > 0 {
 			endW = th * (ew / eh)
 		}
-		multimode.DrawSkinTexture(b, "taiko-roll-end", endX+endW*0.5, trackY, endW, th, shade(colRoll, alpha))
-		if !multimode.DrawSkinTexture(b, headTex, startX, trackY, th, th, shade(colRoll, alpha)) {
-			multimode.DrawSkinTexture(b, "taikohitcircle", startX, trackY, th, th, shade(colRoll, alpha))
+		multimode.DrawSkinTexture(b, "taiko-roll-end", endX+endW*0.5, trackY, endW, th, shade(rollCol, alpha))
+		if !multimode.DrawSkinTexture(b, headTex, startX, trackY, th, th, shade(rollCol, alpha)) {
+			multimode.DrawSkinTexture(b, "taikohitcircle", startX, trackY, th, th, shade(rollCol, alpha))
 		}
 		if !multimode.DrawSkinTexture(b, headTex+"overlay", startX, trackY, th, th, shade(colWhite, alpha*0.9)) {
 			multimode.DrawSkinTexture(b, "taikohitcircleoverlay", startX, trackY, th, th, shade(colWhite, alpha*0.9))
@@ -507,36 +559,37 @@ func drawDrumroll(b *batch.QuadBatch, startX, endX, trackY, radius float64, isBi
 	}
 
 	headR := th / 2
-	multimode.DrawRectCentered(b, (startX+endX)/2, trackY, bodyW, th, shade(colRoll, alpha*0.85))
-	multimode.DrawCircle(b, endX, trackY, headR, shade(colRoll, alpha*0.9))
+	multimode.DrawRectCentered(b, (startX+endX)/2, trackY, bodyW, th, shade(rollCol, alpha*0.85))
+	multimode.DrawCircle(b, endX, trackY, headR, shade(rollCol, alpha*0.9))
 	multimode.DrawCircle(b, startX, trackY, headR, shade(colSwellLight, alpha*0.95))
 	multimode.DrawRing(b, startX, trackY, headR, 2.5, shade(colWhite, alpha*0.8))
 }
 
-// drawSwell renders an approaching swell marker before StartTime, and a full
-// osu!stable rotating spinner wheel with shrinking approach circle & live hit
-// countdown while active during [StartTime, EndTime].
-func drawSwell(b *batch.QuadBatch, n *TaikoNote, time, x, barSplit, trackY, radius, width, height, alpha float64) {
-	if time < n.StartTime {
-		if x >= barSplit && x <= width+radius*2 {
-			size := radius * 2.1
-			if !multimode.DrawSkinTextureFit(b, "spinner-warning", x, trackY, size, size, shade(colWhite, alpha)) {
-				if !multimode.DrawSkinTextureFit(b, "spinner-circle", x, trackY, size, size, shade(colSwell, alpha)) {
-					multimode.DrawCircle(b, x, trackY, radius*0.95, shade(colSwell, alpha*0.85))
-					multimode.DrawRing(b, x, trackY, radius*1.05, 3, shade(colWhite, alpha*0.85))
-				}
-			}
+// drawActiveSwells renders active Denden/Swell spinners (and brief clear
+// celebrations) cleanly above the conveyor and Flashlight mask.
+func drawActiveSwells(b *batch.QuadBatch, p *TaikoPlayer, time, width, height, alpha float64) {
+	for _, n := range p.notes {
+		if n.Type != NoteSwell {
+			continue
 		}
-		return
+		if !n.Judged && time >= n.StartTime && time <= n.EndTime {
+			drawSwellActive(b, n, time, width, height, alpha)
+		} else if n.Judged && n.Result == 300 && time-n.HitTime >= 0 && time-n.HitTime <= swellClearFade {
+			drawSwellClear(b, n, time, width, height, alpha)
+		}
 	}
+}
 
-	if time > n.EndTime {
-		return
-	}
-
+// drawSwellActive renders a full osu!stable rotating Denden/Swell spinner with
+// shrinking approach circle, radial fill progress, hit pulse & remaining hits.
+func drawSwellActive(b *batch.QuadBatch, n *TaikoNote, time, width, height, alpha float64) {
 	cx := width * 0.5
-	cy := height * 0.5
-	spinSize := height * 0.52
+	cy := height * 0.54
+	hitKick := 1.0
+	if age := time - n.LastSwellHitTime; age >= 0 && age < 90.0 {
+		hitKick = 1.0 + 0.07*(1.0-age/90.0)
+	}
+	spinSize := height * 0.50 * hitKick
 	dur := math.Max(1.0, n.EndTime-n.StartTime)
 	timeFrac := math.Max(0, math.Min(1, (n.EndTime-time)/dur))
 
@@ -545,33 +598,35 @@ func drawSwell(b *batch.QuadBatch, n *TaikoNote, time, x, barSplit, trackY, radi
 		required = 1
 	}
 	hitFrac := math.Min(1.0, float64(n.Hits)/float64(required))
-	rot := float64(n.Hits)*0.55 + (time-n.StartTime)*0.0025
+	rot := float64(n.Hits)*0.65 + (time-n.StartTime)*0.0028
 
 	// Spinner glow scales up as the player nears completion.
 	if hitFrac > 0.01 {
 		b.SetAdditive(true)
-		if !multimode.DrawSkinTexture(b, "spinner-glow", cx, cy, spinSize*1.25, spinSize*1.25, shade(colSwellLight, alpha*0.55*hitFrac)) {
+		if !multimode.DrawSkinTexture(b, "spinner-glow", cx, cy, spinSize*1.28, spinSize*1.28, shade(colSwellLight, alpha*0.58*hitFrac)) {
 			multimode.DrawCircle(b, cx, cy, spinSize*0.52, shade(colSwellLight, alpha*0.28*hitFrac))
 		}
 		b.SetAdditive(false)
 	}
 
 	// Background + rotating spinner wheel.
-	hasSpinTex := multimode.DrawSkinTextureRot(b, "spinner-circle", cx, cy, spinSize, spinSize, rot, shade(colWhite, alpha*0.92))
+	hasSpinTex := multimode.DrawSkinTextureRot(b, "spinner-circle", cx, cy, spinSize, spinSize, rot, shade(colWhite, alpha*0.94))
 	if !hasSpinTex {
 		multimode.DrawSkinTexture(b, "spinner-background", cx, cy, spinSize, spinSize, shade(colWhite, alpha*0.7))
-		hasSpinTex = multimode.DrawSkinTextureRot(b, "spinner-bottom", cx, cy, spinSize, spinSize, rot, shade(colWhite, alpha*0.92))
+		hasSpinTex = multimode.DrawSkinTextureRot(b, "spinner-bottom", cx, cy, spinSize, spinSize, rot, shade(colWhite, alpha*0.94))
 	}
 	if !hasSpinTex {
 		multimode.DrawCircle(b, cx, cy, spinSize*0.45, shade(colSwell, alpha*0.82))
 		multimode.DrawRing(b, cx, cy, spinSize*0.47, 5, shade(colSwellLight, alpha*0.95))
 	}
 
-	// Shrinking approach circle + progress ring (tinted by next expected Don/Kat).
+	// Shrinking approach circle.
 	appSize := spinSize * (0.25 + 0.85*timeFrac)
 	if !multimode.DrawSkinTexture(b, "spinner-approachcircle", cx, cy, appSize, appSize, shade(colWhite, alpha*0.85)) {
 		multimode.DrawRing(b, cx, cy, appSize*0.5, 4, shade(colWhite, alpha*0.85))
 	}
+
+	// Progress ring + radial completion arc (tinted by next expected Don/Kat).
 	ringCol := colSwellLight
 	if n.HasSwellHit {
 		if n.LastSwellKat {
@@ -580,7 +635,7 @@ func drawSwell(b *batch.QuadBatch, n *TaikoNote, time, x, barSplit, trackY, radi
 			ringCol = colKatFlash
 		}
 	}
-	multimode.DrawRing(b, cx, cy, spinSize*0.28, 4.0, shade(ringCol, alpha*(0.35+0.60*hitFrac)))
+	drawProgressArc(b, cx, cy, spinSize*0.30, 6.0, hitFrac, shade(ringCol, alpha*0.92))
 
 	// Remaining hit count centered inside the spinner.
 	rem := required - n.Hits
@@ -589,7 +644,7 @@ func drawSwell(b *batch.QuadBatch, n *TaikoNote, time, x, barSplit, trackY, radi
 	}
 	remText := strconv.Itoa(rem)
 	if f := skin.GetFont("score"); f != nil {
-		numSize := height * 0.085
+		numSize := height * 0.085 * hitKick
 		b.ResetTransform()
 		b.SetColorM(color2.NewL(1))
 		f.DrawOriginRotationColor(b, cx+3, cy+3, vector.Centre, numSize, 0, false, shade(colBlack, alpha*0.75), remText)
@@ -597,7 +652,47 @@ func drawSwell(b *batch.QuadBatch, n *TaikoNote, time, x, barSplit, trackY, radi
 		b.SetColorM(color2.NewL(1))
 		f.DrawOriginRotationColor(b, cx, cy, vector.Centre, numSize, 0, false, shade(colWhite, alpha), remText)
 	} else {
-		multimode.DrawTextCentered(b, remText, cx, cy, height*0.09, shade(colWhite, alpha))
+		multimode.DrawTextCentered(b, remText, cx, cy, height*0.09*hitKick, shade(colWhite, alpha))
+	}
+}
+
+// drawSwellClear renders a brief expanding celebration when a swell completes.
+func drawSwellClear(b *batch.QuadBatch, n *TaikoNote, time, width, height, alpha float64) {
+	t := (time - n.HitTime) / swellClearFade
+	if t < 0 || t > 1 {
+		return
+	}
+	cx := width * 0.5
+	cy := height * 0.54
+	fade := alpha * (1.0 - t)
+	b.SetAdditive(true)
+	glowSize := height * 0.55 * (1.0 + 0.35*t)
+	if !multimode.DrawSkinTexture(b, "spinner-glow", cx, cy, glowSize, glowSize, shade(colSwellLight, fade*0.7)) {
+		multimode.DrawCircle(b, cx, cy, glowSize*0.45, shade(colSwellLight, fade*0.35))
+	}
+	b.SetAdditive(false)
+	clearW := height * 0.36 * (0.9 + 0.15*t)
+	multimode.DrawSkinTextureFit(b, "spinner-clear", cx, cy-height*0.04, clearW, height*0.14, shade(colWhite, fade))
+}
+
+// drawProgressArc draws a clockwise progress arc starting at 12 o'clock.
+func drawProgressArc(b *batch.QuadBatch, cx, cy, radius, thickness, frac float64, col color2.Color) {
+	if frac <= 0.001 {
+		return
+	}
+	if frac > 1 {
+		frac = 1
+	}
+	const totalSegs = 40
+	segs := int(math.Ceil(float64(totalSegs) * frac))
+	step := (2 * math.Pi * frac) / float64(segs)
+	for i := 0; i < segs; i++ {
+		a0 := -math.Pi/2 + float64(i)*step
+		a1 := a0 + step
+		multimode.DrawLine(b,
+			cx+radius*math.Cos(a0), cy+radius*math.Sin(a0),
+			cx+radius*math.Cos(a1), cy+radius*math.Sin(a1),
+			thickness, col)
 	}
 }
 
@@ -610,23 +705,23 @@ func drawFlyingNotes(b *batch.QuadBatch, p *TaikoPlayer, receptorX, trackY, radi
 		}
 		t := age / flyDuration
 
-		x := receptorX + width*0.13*t
-		y := trackY - height*0.40*math.Sin(t*math.Pi*0.58)
+		x := receptorX + width*0.18*t
+		y := trackY - height*0.42*math.Sin(t*math.Pi*0.62)
 
 		col := colDon
 		if f.isKat {
 			col = colKat
 		}
 
-		r := radius * (1.0 - 0.38*t)
+		r := radius * (1.0 - 0.30*t)
 		size := r * 2
 		texName := "taikohitcircle"
 		if f.isBig {
-			size = radius * 2.8 * (1 - 0.35*t)
+			size = radius * 2.8 * (1 - 0.30*t)
 			texName = "taikobigcircle"
 		}
 
-		fade := alpha * (1 - t*t)
+		fade := alpha * (1 - t*t*t)
 		if !multimode.DrawSkinTexture(b, texName, x, y, size, size, shade(col, fade)) {
 			multimode.DrawCircle(b, x, y, r, shade(col, fade))
 			multimode.DrawRing(b, x, y, r+1.5, 2, shade(colWhite, fade*0.8))

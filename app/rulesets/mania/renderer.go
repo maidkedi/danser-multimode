@@ -1100,7 +1100,12 @@ func drawLNBody(b *batch.QuadBatch, holdRg *texture.TextureRegion, x, topY, cw, 
 	useVStart := repeatBottom
 
 	if !anchorAtBot {
-		for curY := topY; curY < botY-0.01; {
+		curY := topY
+		if curY < -unitH {
+			skip := math.Floor((-curY) / unitH)
+			curY += skip * unitH
+		}
+		for curY < botY-0.01 && curY <= height {
 			segH := math.Min(unitH, botY-curY)
 			if curY+segH >= 0 && curY <= height {
 				frac := segH / unitH
@@ -1114,7 +1119,12 @@ func drawLNBody(b *batch.QuadBatch, holdRg *texture.TextureRegion, x, topY, cw, 
 			curY += segH
 		}
 	} else {
-		for segEnd := botY; segEnd > topY+0.01; {
+		segEnd := botY
+		if segEnd > height+unitH {
+			skip := math.Floor((segEnd - height) / unitH)
+			segEnd -= skip * unitH
+		}
+		for segEnd > topY+0.01 && segEnd >= 0 {
 			segH := math.Min(unitH, segEnd-topY)
 			curY := segEnd - segH
 			if curY+segH >= 0 && curY <= height {
@@ -1247,18 +1257,27 @@ func (p *ManiaPlayer) drawNotes(b *batch.QuadBatch, colX, colW []float64, height
 		}
 
 		topY, botY, ty, tailFlipY := computeLNVerticalBounds(headY, y2, headH, tailH, upscroll)
+		bodyTop, bodyBot := topY, botY
+		// Negative SV can invert an unheld LN so tail sits beyond head; render body across the inverted span cleanly.
+		if !n.Holding && bodyTop > bodyBot {
+			bodyTop, bodyBot = bodyBot, bodyTop
+		}
 
 		holdFrames := holdFrameCache[n.Column]
 		holdRg := resolveAnimFrame(holdFrames, time, skinFrameTime(len(holdFrames)))
 		useVecBody := false
-		if botY > topY {
-			bodyH := botY - topY
+		if bodyBot > bodyTop {
+			bodyH := bodyBot - bodyTop
 			if holdRg != nil {
 				if !isPlaceholderTex(holdRg) {
-					drawLNBody(b, holdRg, x, topY, cw, bodyH, height, bodyStyle, upscroll, tint)
+					drawLNBody(b, holdRg, x, bodyTop, cw, bodyH, height, bodyStyle, upscroll, tint)
 				}
 			} else {
-				multimode.DrawRect(b, x, topY, cw, bodyH, vecBodyCol)
+				drawTop := math.Max(bodyTop, -cw*2)
+				drawBot := math.Min(bodyBot, height+cw*2)
+				if drawBot > drawTop {
+					multimode.DrawRect(b, x, drawTop, cw, drawBot-drawTop, vecBodyCol)
+				}
 				useVecBody = true
 			}
 		}
@@ -1266,7 +1285,9 @@ func (p *ManiaPlayer) drawNotes(b *batch.QuadBatch, colX, colW []float64, height
 		// Tail sprite: NoteImage*T is authored pointing downward and must flip vertically
 		// in downscroll (tailFlipY = !upscroll), matching LegacyHoldNoteTailPiece.
 		if tailH > 0 && tailRg != nil {
-			if !upscroll {
+			if !n.Holding {
+				multimode.DrawSkinTextureFlipped(b, tailRg, x, ty, cw, tailH, false, tailFlipY, tint)
+			} else if !upscroll {
 				if y2 <= headY {
 					multimode.DrawSkinTextureFlipped(b, tailRg, x, ty, cw, tailH, false, tailFlipY, tint)
 				} else if ty < headY {
@@ -1283,11 +1304,11 @@ func (p *ManiaPlayer) drawNotes(b *batch.QuadBatch, colX, colW []float64, height
 					multimode.DrawSkinTextureSubRect(b, tailRg, x, headY, cw, visH, 0, 1.0-frac, 1, 1, tailFlipY, tint)
 				}
 			}
-		} else if useVecBody && botY > topY {
+		} else if useVecBody && bodyBot > bodyTop {
 			if !upscroll {
-				multimode.DrawRect(b, x, topY-5, cw, 5, vecHeadCol)
+				multimode.DrawRect(b, x, bodyTop-5, cw, 5, vecHeadCol)
 			} else {
-				multimode.DrawRect(b, x, botY, cw, 5, vecHeadCol)
+				multimode.DrawRect(b, x, bodyBot, cw, 5, vecHeadCol)
 			}
 		}
 

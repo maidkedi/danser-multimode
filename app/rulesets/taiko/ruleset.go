@@ -54,8 +54,9 @@ type TaikoPlayer struct {
 	goodWin  float64
 	missWin  float64
 
-	notes    []*TaikoNote
-	barlines []Barline
+	notes          []*TaikoNote
+	barlines       []Barline
+	scrollTimeline []scrollSegment
 
 	eventsAll []inputEvent
 	events    []inputEvent
@@ -115,6 +116,7 @@ func NewTaikoPlayer(bMap *beatmap.BeatMap, replayFrames []*rplpa.ReplayData, pla
 
 	great, good, miss := HitWindows(od)
 	notes, barlines := ConvertBeatmap(bMap, mods)
+	scrollTimeline := buildScrollTimeline(bMap)
 
 	clockRate := multimode.ClockRate(mods)
 	isConvert := bMap.Mode != 1
@@ -161,8 +163,9 @@ func NewTaikoPlayer(bMap *beatmap.BeatMap, replayFrames []*rplpa.ReplayData, pla
 		greatWin:     great,
 		goodWin:      good,
 		missWin:      miss,
-		notes:        notes,
-		barlines:     barlines,
+		notes:          notes,
+		barlines:       barlines,
+		scrollTimeline: scrollTimeline,
 		stars:        stars,
 		attrs:        attrs,
 		ssPP:         ssPP,
@@ -390,6 +393,7 @@ func (p *TaikoPlayer) handleInput(ev inputEvent) {
 			if !n.HasSwellHit || n.LastSwellKat != ev.isKat || p.mods.Active(difficulty.Relax) {
 				n.HasSwellHit = true
 				n.LastSwellKat = ev.isKat
+				n.LastSwellHitTime = ev.time
 				n.Hits++
 				swellHitPts := int64(math.Floor(300.0 * kiai * p.modMultiplier()))
 				if p.mods.Active(difficulty.ScoreV2) {
@@ -424,6 +428,7 @@ func (p *TaikoPlayer) handleInput(ev inputEvent) {
 			return
 		}
 		n.Hits++
+		n.HitTime = ev.time
 		rollScore := 300.0
 		if n.IsBig {
 			rollScore = 600.0
@@ -437,8 +442,8 @@ func (p *TaikoPlayer) handleInput(ev inputEvent) {
 		}
 		p.addHP(0.005)
 		p.flyNotes = append(p.flyNotes, flyNote{isKat: ev.isKat, isBig: n.IsBig, hitTime: ev.time})
-		if len(p.flyNotes) > 24 {
-			p.flyNotes = p.flyNotes[len(p.flyNotes)-24:]
+		if len(p.flyNotes) > 48 {
+			p.flyNotes = p.flyNotes[len(p.flyNotes)-48:]
 		}
 		if p.liveAudio {
 			multimode.PlayTaikoHit(p.bMap, ev.time, ev.isKat, n.IsBig, int64(n.Index))
@@ -476,8 +481,8 @@ func (p *TaikoPlayer) handleInput(ev inputEvent) {
 	p.lastHitDelta = ev.time - n.StartTime
 	p.hitEventSeq++
 	p.flyNotes = append(p.flyNotes, flyNote{isKat: ev.isKat, isBig: n.IsBig, hitTime: ev.time})
-	if len(p.flyNotes) > 24 {
-		p.flyNotes = p.flyNotes[len(p.flyNotes)-24:]
+	if len(p.flyNotes) > 48 {
+		p.flyNotes = p.flyNotes[len(p.flyNotes)-48:]
 	}
 	if p.liveAudio {
 		multimode.PlayTaikoHit(p.bMap, ev.time, ev.isKat, n.IsBig, int64(n.Index))
@@ -824,7 +829,13 @@ func (p *TaikoPlayer) Reset() {
 		n.DoubleHit = false
 		n.HasSwellHit = false
 		n.LastSwellKat = false
+		n.LastSwellHitTime = noDrumFlash
 	}
+}
+
+// ScrollPosAt returns the beatmap's cumulative SV+BPM scroll position at time t.
+func (p *TaikoPlayer) ScrollPosAt(t float64) float64 {
+	return scrollPosAt(p.scrollTimeline, t)
 }
 
 var (

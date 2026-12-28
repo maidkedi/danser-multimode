@@ -26,21 +26,24 @@ const (
 // hits (IsBig marks finishers needing a double hit); drumrolls carry a tick
 // timeline; swells carry RequiredHits.
 type TaikoNote struct {
-	Index         int
-	Type          TaikoNoteType
-	IsBig         bool
-	StartTime     float64
-	EndTime       float64
-	ScrollSpeed   float64
-	Ticks         []float64
-	RequiredHits  int
-	Hits          int
-	Judged        bool
-	Result        int // 300 / 100 / 0, set once judged
-	HitTime       float64
-	DoubleHit     bool
-	LastSwellKat  bool
-	HasSwellHit   bool
+	Index            int
+	Type             TaikoNoteType
+	IsBig            bool
+	StartTime        float64
+	EndTime          float64
+	ScrollSpeed      float64
+	StartScroll      float64
+	EndScroll        float64
+	Ticks            []float64
+	RequiredHits     int
+	Hits             int
+	Judged           bool
+	Result           int // 300 / 100 / 0, set once judged
+	HitTime          float64
+	DoubleHit        bool
+	LastSwellKat     bool
+	HasSwellHit      bool
+	LastSwellHitTime float64
 }
 
 // Barline is a rendered barline at a timing point. Major barlines fall on
@@ -49,6 +52,15 @@ type Barline struct {
 	Time        float64
 	Major       bool
 	ScrollSpeed float64
+	ScrollPos   float64
+}
+
+// scrollSegment is one piecewise-linear velocity interval in the beatmap's
+// dynamic SV + BPM scroll timeline (in osu!px at 640x480 base space).
+type scrollSegment struct {
+	time  float64
+	pos   float64
+	speed float64
 }
 
 const (
@@ -203,8 +215,11 @@ func ConvertBeatmap(bMap *beatmap.BeatMap, mods difficulty.Modifier) ([]*TaikoNo
 
 	sort.SliceStable(notes, func(i, j int) bool { return notes[i].StartTime < notes[j].StartTime })
 
+	timeline := buildScrollTimeline(bMap)
 	for i, n := range notes {
 		n.Index = i
+		n.StartScroll = scrollPosAt(timeline, n.StartTime)
+		n.EndScroll = scrollPosAt(timeline, n.EndTime)
 	}
 
 	origPts := bMap.Timings.OriginalPoints()
@@ -236,6 +251,7 @@ func ConvertBeatmap(bMap *beatmap.BeatMap, mods difficulty.Modifier) ([]*TaikoNo
 					Time:        t,
 					Major:       barIdx%4 == 0,
 					ScrollSpeed: scrollSpeedAt(bMap, t),
+					ScrollPos:   scrollPosAt(timeline, t),
 				})
 			}
 			barIdx++
@@ -279,6 +295,19 @@ func makeDrumroll(bMap *beatmap.BeatMap, o *objects.Slider, beatLength, tickRate
 	}
 }
 
+func scrollSpeedFromBeatLen(sm, effBeatLen float64) float64 {
+	if effBeatLen <= 0 {
+		effBeatLen = 500.0
+	}
+	if effBeatLen < 30.0 {
+		effBeatLen = 30.0
+	}
+	if effBeatLen > 5000.0 {
+		effBeatLen = 5000.0
+	}
+	return (sm * 175.0) / effBeatLen
+}
+
 // scrollSpeedAt returns the osu!stable Taiko scroll velocity in osu!px/ms
 // (640x480 space) at the given time: (SliderMult * 175) / (beatLengthBase / SV).
 // Note that TimingPoint.GetRatio() is 1/SV, so GetBeatLength() = beatLengthBase / SV.
@@ -294,11 +323,66 @@ func scrollSpeedAt(bMap *beatmap.BeatMap, time float64) float64 {
 			effBeatLen = bl
 		}
 	}
-	if effBeatLen < 30.0 {
-		effBeatLen = 30.0
+	return scrollSpeedFromBeatLen(sm, effBeatLen)
+}
+
+// buildScrollTimeline integrates scroll velocity across every uninherited and
+// inherited timing point so notes and barlines already on screen accelerate
+// and decelerate continuously through mid-map SV and BPM changes.
+func buildScrollTimeline(bMap *beatmap.BeatMap) []scrollSegment {
+	sm := 1.4
+	if bMap != nil && bMap.Timings != nil && bMap.Timings.SliderMult > 0 {
+		sm = bMap.Timings.SliderMult
 	}
-	if effBeatLen > 5000.0 {
-		effBeatLen = 5000.0
+	if bMap == nil || bMap.Timings == nil || !bMap.Timings.HasPoints() {
+		return []scrollSegment{{time: 0, pos: 0, speed: scrollSpeedFromBeatLen(sm, 500.0)}}
 	}
-	return (sm * 175.0) / effBeatLen
+
+	pts := bMap.Timings.Points()
+	segs := make([]scrollSegment, 0, len(pts))
+	for _, pt := range pts {
+		spd := scrollSpeedFromBeatLen(sm, pt.GetBeatLength())
+		if len(segs) > 0 && segs[len(segs)-1].time == pt.Time {
+			// Multiple timing points at the exact same timestamp: last one wins.
+			segs[len(segs)-1].speed = spd
+			if len(segs) == 1 {
+				segs[0].pos = pt.Time * spd
+			}
+			continue
+		}
+		if len(segs) == 0 {
+			segs = append(segs, scrollSegment{
+				time:  pt.Time,
+				pos:   pt.Time * spd,
+				speed: spd,
+			})
+			continue
+		}
+		prev := segs[len(segs)-1]
+		segs = append(segs, scrollSegment{
+			time:  pt.Time,
+			pos:   prev.pos + (pt.Time-prev.time)*prev.speed,
+			speed: spd,
+		})
+	}
+	if len(segs) == 0 {
+		return []scrollSegment{{time: 0, pos: 0, speed: scrollSpeedFromBeatLen(sm, 500.0)}}
+	}
+	return segs
+}
+
+// scrollPosAt returns the cumulative scroll position (in osu!px at 640x480
+// space) at song time t using binary search over the piecewise-linear timeline.
+func scrollPosAt(segs []scrollSegment, t float64) float64 {
+	if len(segs) == 0 {
+		return t * ((1.4 * 175.0) / 500.0)
+	}
+	idx := sort.Search(len(segs), func(i int) bool {
+		return t < segs[i].time
+	}) - 1
+	if idx < 0 {
+		idx = 0
+	}
+	s := segs[idx]
+	return s.pos + (t-s.time)*s.speed
 }

@@ -1242,7 +1242,7 @@ func (player *Player) drawDebug() {
 
 		if settings.DEBUG || settings.Graphics.ShowFPS || settings.PerfGraph {
 			if settings.PerfGraph {
-				if profRes != nil && gcontext.GetKeyState(sdl.K_LSHIFT) != gcontext.Press {
+				if profRes != nil && len(profRes.Nodes) >= 5 && gcontext.GetKeyState(sdl.K_LSHIFT) != gcontext.Press {
 					root := profRes.TimeTotal
 					sched := profRes.Nodes[0].TimeTotal
 					input := profRes.Nodes[1].TimeTotal

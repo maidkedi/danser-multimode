@@ -396,7 +396,7 @@ func TestCatchPerfectDropletMissAndBananaPhysics(t *testing.T) {
 
 	// PF must fail on large droplet miss.
 	p := NewCatchPlayer(b, []*rplpa.ReplayData{{Time: 0, MouseX: 480}, {Time: 1000, MouseX: 480}}, "PF", difficulty.Perfect)
-	p.judgeDroplet(&CatchObject{Type: ObjDroplet, Time: 600, X: 100}, false)
+	p.judgeDroplet(&CatchObject{Type: ObjDroplet, Time: 600, X: 100}, 480, false)
 	if !p.failed {
 		t.Fatal("Perfect (PF) must fail on droplet miss")
 	}
@@ -503,5 +503,93 @@ func TestCatchJuiceStreamLegacyLastTick(t *testing.T) {
 	}
 	if fruits != 2 || droplets != 1 || tinys != 2 {
 		t.Fatalf("300ms slider got fruits=%d droplets=%d tinys=%d, want 2/1/2", fruits, droplets, tinys)
+	}
+}
+
+func TestCatchBeamComboAndKiaiScaling(t *testing.T) {
+	hLow, wLow, aLow := catchBeamMetrics(5, false)
+	hMid, wMid, aMid := catchBeamMetrics(100, false)
+	hHigh, wHigh, aHigh := catchBeamMetrics(250, false)
+	if !(hLow < hMid && hMid < hHigh) {
+		t.Fatalf("expected beam height to scale monotonically with combo: low=%v mid=%v high=%v", hLow, hMid, hHigh)
+	}
+	if !(wLow < wMid && wMid < wHigh) {
+		t.Fatalf("expected beam width to scale monotonically with combo: low=%v mid=%v high=%v", wLow, wMid, wHigh)
+	}
+	if !(aLow < aMid && aMid < aHigh) {
+		t.Fatalf("expected beam alpha to scale monotonically with combo: low=%v mid=%v high=%v", aLow, aMid, aHigh)
+	}
+
+	hKiai, wKiai, aKiai := catchBeamMetrics(100, true)
+	if !(hKiai > hMid && wKiai > wMid && aKiai > aMid) {
+		t.Fatalf("expected Kiai to boost beam height/width/alpha: normal=(%v,%v,%v) kiai=(%v,%v,%v)",
+			hMid, wMid, aMid, hKiai, wKiai, aKiai)
+	}
+}
+
+func TestCatchPlateStackAndNewComboThrow(t *testing.T) {
+	b := beatmap.NewBeatMap()
+	b.Mode = 2
+	b.Diff = difficulty.NewDifficulty(2, 4, 4, 8)
+	// Two normal fruits at same X (should stack), followed by a NewCombo fruit (type bit 4 -> 1|4 = 5).
+	b.HitObjects = append(b.HitObjects,
+		objects.CreateObject([]string{"256", "192", "500", "1", "0", "0:0:0:0:"}),
+		objects.CreateObject([]string{"256", "192", "700", "1", "0", "0:0:0:0:"}),
+		objects.CreateObject([]string{"256", "192", "900", "5", "0", "0:0:0:0:"}),
+	)
+
+	p := NewCatchPlayer(b, nil, "PileThrow", difficulty.None)
+	for tm := 0.0; tm <= 750.0; tm += 10.0 {
+		p.Update(tm)
+	}
+	if len(p.pile) != 2 {
+		t.Fatalf("expected 2 fruits stacked on plate before NewCombo, got %d", len(p.pile))
+	}
+	if p.pile[1].CatchOffsetY <= p.pile[0].CatchOffsetY {
+		t.Fatalf("expected overlapping plate fruits to stack upward: y0=%v y1=%v", p.pile[0].CatchOffsetY, p.pile[1].CatchOffsetY)
+	}
+
+	// Advance past NewCombo fruit at 900ms: previous 2 fruits must launch upward in parabolic arc!
+	for tm := 760.0; tm <= 950.0; tm += 10.0 {
+		p.Update(tm)
+	}
+	if len(p.pile) != 1 {
+		t.Fatalf("expected 1 fruit on plate after NewCombo throw, got %d", len(p.pile))
+	}
+	if len(p.particles) != 2 {
+		t.Fatalf("expected 2 thrown particles from NewCombo, got %d", len(p.particles))
+	}
+	for i, pt := range p.particles {
+		if pt.y <= 14.0 {
+			t.Fatalf("thrown particle %d did not rise above plate (y=%v)", i, pt.y)
+		}
+	}
+}
+
+func TestCatchBananaShowerGrowthAndSpin(t *testing.T) {
+	s0 := bananaFallScale(0.0, 1.0)
+	sMid := bananaFallScale(0.19, 1.0)
+	sFull := bananaFallScale(0.50, 1.0)
+	if !(s0 < sMid && sMid < sFull && sFull == 1.0) {
+		t.Fatalf("expected banana scale-in growth 0.25 -> 1.0, got s0=%v sMid=%v sFull=%v", s0, sMid, sFull)
+	}
+
+	b := beatmap.NewBeatMap()
+	b.Mode = 2
+	b.Diff = difficulty.NewDifficulty(2, 4, 4, 8)
+	b.HitObjects = append(b.HitObjects,
+		objects.CreateObject([]string{"256", "192", "500", "8", "0", "1200"}),
+	)
+	objs := ConvertBeatmap(b, difficulty.None)
+	if len(objs) == 0 {
+		t.Fatal("expected spinner to convert to banana shower")
+	}
+	for i, o := range objs {
+		if o.Type != ObjBanana {
+			t.Fatalf("obj %d expected ObjBanana, got %v", i, o.Type)
+		}
+		if o.SpinRate == 0 || o.ScaleMult <= 0 {
+			t.Fatalf("banana %d missing SpinRate (%v) or ScaleMult (%v)", i, o.SpinRate, o.ScaleMult)
+		}
 	}
 }

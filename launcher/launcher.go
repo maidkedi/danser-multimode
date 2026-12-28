@@ -901,7 +901,7 @@ func (l *launcher) drawControls() {
 
 	w := contentRegionMax().X
 
-	if imgui.BeginTableV("abtn", 2, imgui.TableFlagsSizingStretchSame, vec2(float32(w)/2, -1), -1) {
+	if imgui.BeginTableV("abtn", 2, imgui.TableFlagsSizingStretchSame, vec2(float32(w)/2, 0), -1) {
 		imgui.TableNextColumn()
 
 		if imgui.ButtonV("Speed/Pitch", vec2(-1, imgui.TextLineHeight()*2)) {
@@ -963,6 +963,76 @@ func (l *launcher) drawControls() {
 		imgui.EndTable()
 	}
 
+	if launcherConfig.CurrentGameMode == GameModeMania &&
+		l.currentConfig != nil &&
+		l.currentConfig.Gameplay != nil &&
+		l.currentConfig.Gameplay.Mania != nil {
+		l.drawManiaQuickSettings(w)
+	}
+}
+
+func clampManiaScrollSpeed(v float64) float64 {
+	if v < 1 {
+		return 1
+	}
+	if v > 40 {
+		return 40
+	}
+	return v
+}
+
+func (l *launcher) drawManiaQuickSettings(w float32) {
+	mCfg := l.currentConfig.Gameplay.Mania
+
+	imgui.Spacing()
+	imgui.SetCursorPosX(20)
+
+	imgui.PushFont(Font, 20)
+
+	changed := false
+
+	if imgui.BeginTableV("maniaquick", 2, imgui.TableFlagsSizingStretchProp, vec2(float32(w)/2, 0), -1) {
+		imgui.TableSetupColumnV("mq1", imgui.TableColumnFlagsWidthFixed, 0, imgui.ID(0))
+		imgui.TableSetupColumnV("mq2", imgui.TableColumnFlagsWidthStretch, 0, imgui.ID(1))
+
+		imgui.TableNextColumn()
+		imgui.AlignTextToFramePadding()
+		imgui.TextUnformatted("Scroll Speed:")
+
+		imgui.TableNextColumn()
+		imgui.SetNextItemWidth(-1)
+
+		speed := float32(clampManiaScrollSpeed(mCfg.ScrollSpeed))
+		if imgui.SliderFloatV("##maniascrollspeed", &speed, 1, 40, "%.1f", imgui.SliderFlagsAlwaysClamp) {
+			mCfg.ScrollSpeed = clampManiaScrollSpeed(float64(speed))
+			changed = true
+		}
+		if imgui.IsItemHovered() {
+			imgui.SetTooltip("osu!mania scroll speed (1-40). Synced with Gameplay -> osu!mania.")
+		}
+
+		imgui.EndTable()
+	}
+
+	imgui.SetCursorPosX(20)
+	if imgui.Checkbox("Upscroll##maniaquick", &mCfg.Upscroll) {
+		changed = true
+	}
+	imgui.SameLine()
+	if imgui.Checkbox("Scale with BPM##maniaquick", &mCfg.ScaleSpeedWithBPM) {
+		changed = true
+	}
+
+	imgui.PopFont()
+
+	if changed {
+		if settings.Gameplay != nil && settings.Gameplay.Mania != nil {
+			settings.Gameplay.Mania.ScrollSpeed = mCfg.ScrollSpeed
+			settings.Gameplay.Mania.Upscroll = mCfg.Upscroll
+			settings.Gameplay.Mania.ScaleSpeedWithBPM = mCfg.ScaleSpeedWithBPM
+		}
+		l.currentConfig.Save("", false)
+	}
 }
 
 func (l *launcher) selectReplay() {

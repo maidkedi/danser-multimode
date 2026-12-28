@@ -452,7 +452,11 @@ func buildScrollTable(bMap *beatmap.BeatMap, notes []*ManiaNote) []ScrollSegment
 		return !pts[i].Inherited && pts[j].Inherited
 	})
 
-	clampVel := func(v float64) float64 {
+	// Only inherited green-line slider velocity multipliers are clamped to
+	// [0.1, 10.0] in osu!stable. Uninherited red-line BPM ratios (refBase/curBase)
+	// are unclamped so SV maps with stops (tiny BPM), teleports (huge BPM), and
+	// reverse scroll (negative BPM) integrate accurately.
+	clampSV := func(v float64) float64 {
 		if v < 0.1 {
 			return 0.1
 		}
@@ -468,7 +472,8 @@ func buildScrollTable(bMap *beatmap.BeatMap, notes []*ManiaNote) []ScrollSegment
 
 	applyPoint := func(pt objects.TimingPoint) {
 		if !pt.Inherited {
-			if bl := pt.GetBaseBeatLength(); bl > 0 {
+			bl := pt.GetBaseBeatLength()
+			if bl != 0 && !math.IsNaN(bl) && !math.IsInf(bl, 0) {
 				curBase = bl
 				hasUninherited = true
 			}
@@ -477,21 +482,25 @@ func buildScrollTable(bMap *beatmap.BeatMap, notes []*ManiaNote) []ScrollSegment
 		}
 		ratio := pt.GetRatio()
 		if ratio > 0 {
-			curSV = 1.0 / ratio
+			curSV = clampSV(1.0 / ratio)
 		} else {
 			curSV = 1.0
 		}
 	}
 
 	currentVel := func() float64 {
+		sv := clampSV(curSV)
 		if !hasUninherited {
-			return clampVel(curSV)
+			return sv
 		}
-		beatLen := curBase / curSV
-		if beatLen <= 0 {
-			beatLen = refBase
+		if curBase == 0 || math.IsNaN(curBase) || math.IsInf(curBase, 0) {
+			return 0.0
 		}
-		return clampVel(refBase / beatLen)
+		vel := (refBase / curBase) * sv
+		if math.IsNaN(vel) || math.IsInf(vel, 0) {
+			return 0.0
+		}
+		return vel
 	}
 
 	// Compute initial velocity from the first timing point group in case a note

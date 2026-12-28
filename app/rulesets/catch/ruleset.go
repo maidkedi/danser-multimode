@@ -24,6 +24,8 @@ type catcherGhost struct {
 type catchBeam struct {
 	x        float64 // exact playfield X where fruit landed on the plate
 	colorIdx int
+	combo    int64
+	kiai     bool
 	time     float64
 }
 
@@ -159,10 +161,10 @@ const (
 	hpCatchFruit     = 1.5
 	hpCatchDroplet   = 1.0
 
-	particleGravity  = 0.0011 // px/ms^2 pulling thrown/dropped plate fruits down (y up)
-	particleLife     = 680.0  // ms
+	particleGravity  = 0.0012 // px/ms^2 pulling thrown/dropped plate fruits down (y up)
+	particleLife     = 820.0  // ms
 	particleCap      = 48     // max simultaneous particles
-	bananaShowerPops = 6      // debris count at banana shower end
+	bananaShowerPops = 10     // debris count at banana shower end
 )
 
 // NewCatchPlayer builds a catch player from a beatmap, its replay frames (if any)
@@ -483,9 +485,9 @@ func (p *CatchPlayer) judgeUpTo(time float64) {
 
 		switch o.Type {
 		case ObjFruit:
-			p.judgeFruit(o, caught)
+			p.judgeFruit(o, cx, caught)
 		case ObjDroplet:
-			p.judgeDroplet(o, caught)
+			p.judgeDroplet(o, cx, caught)
 		case ObjTinyDroplet:
 			if caught {
 				p.count50++
@@ -521,7 +523,7 @@ func (p *CatchPlayer) judgeUpTo(time float64) {
 	}
 }
 
-func (p *CatchPlayer) judgeFruit(o *CatchObject, caught bool) {
+func (p *CatchPlayer) judgeFruit(o *CatchObject, cx float64, caught bool) {
 	if caught {
 		p.count300++
 		comboBonus := float64(p.combo)
@@ -534,10 +536,10 @@ func (p *CatchPlayer) judgeFruit(o *CatchObject, caught bool) {
 		p.hp = clamp(p.hp+hpCatchFruit, 0, 100)
 		p.lastCatchTime = o.Time
 		p.lastCatchColorIdx = o.ColorIndex
-		p.pushBeam(o.X, o.ColorIndex, o.Time)
+		p.pushBeam(o.X, o.ColorIndex, p.combo, p.kiaiActive(o.Time), o.Time)
 		p.hyperDash = o.HyperDash
 		if o.NewCombo && len(p.pile) > 0 {
-			p.dropPile(o.Time, true)
+			p.dropPile(o.Time, cx, true)
 		}
 		p.pushPile(o)
 		p.pushPopup(o, "Great", fruitColor)
@@ -546,7 +548,7 @@ func (p *CatchPlayer) judgeFruit(o *CatchObject, caught bool) {
 	p.countMiss++
 	p.combo = 0
 	p.hyperDash = false
-	p.dropPile(o.Time, false) // caught fruits drop straight off the plate on combo break
+	p.dropPile(o.Time, cx, false) // caught fruits drop straight off the plate on combo break
 	p.drain(hpMissFruit)
 	// SD fails on any fruit miss; PF implies SD so it fails too.
 	if p.mods.Active(difficulty.SuddenDeath) || p.mods.Active(difficulty.Perfect) {
@@ -555,7 +557,7 @@ func (p *CatchPlayer) judgeFruit(o *CatchObject, caught bool) {
 	p.pushPopup(o, "Miss", missColor)
 }
 
-func (p *CatchPlayer) judgeDroplet(o *CatchObject, caught bool) {
+func (p *CatchPlayer) judgeDroplet(o *CatchObject, cx float64, caught bool) {
 	if caught {
 		p.count100++
 		p.score += 100
@@ -563,7 +565,7 @@ func (p *CatchPlayer) judgeDroplet(o *CatchObject, caught bool) {
 		p.hp = clamp(p.hp+hpCatchDroplet, 0, 100)
 		p.lastCatchTime = o.Time
 		p.lastCatchColorIdx = o.ColorIndex
-		p.pushBeam(o.X, o.ColorIndex, o.Time)
+		p.pushBeam(o.X, o.ColorIndex, p.combo, p.kiaiActive(o.Time), o.Time)
 		p.hyperDash = o.HyperDash
 		p.pushPile(o)
 		p.pushPopup(o, "Great", dropletColor)
@@ -572,7 +574,7 @@ func (p *CatchPlayer) judgeDroplet(o *CatchObject, caught bool) {
 	p.countMiss++
 	p.combo = 0
 	p.hyperDash = false
-	p.dropPile(o.Time, false)
+	p.dropPile(o.Time, cx, false)
 	p.drain(hpMissDroplet)
 	// SD/PF fail on fruit/droplet misses.
 	if p.mods.Active(difficulty.SuddenDeath) || p.mods.Active(difficulty.Perfect) {
@@ -600,8 +602,8 @@ func (p *CatchPlayer) recomputeScoreV2() {
 	p.score = int64(math.Round(1000000 * p.acc * (0.9 + 0.1*comboFactor)))
 }
 
-func (p *CatchPlayer) pushBeam(x float64, colorIdx int, t float64) {
-	p.beams = append(p.beams, catchBeam{x: x, colorIdx: colorIdx, time: t})
+func (p *CatchPlayer) pushBeam(x float64, colorIdx int, combo int64, kiai bool, t float64) {
+	p.beams = append(p.beams, catchBeam{x: x, colorIdx: colorIdx, combo: combo, kiai: kiai, time: t})
 	if len(p.beams) > 16 {
 		p.beams = p.beams[len(p.beams)-16:]
 	}
@@ -610,9 +612,9 @@ func (p *CatchPlayer) pushBeam(x float64, colorIdx int, t float64) {
 // dropPile expels the caught-fruit pile off the plate: explode=true throws
 // fruits upward & outward in a parabolic arc (NewCombo), explode=false drops
 // them straight down (Miss).
-func (p *CatchPlayer) dropPile(t float64, explode bool) {
+func (p *CatchPlayer) dropPile(t, cx float64, explode bool) {
 	for i, o := range p.pile {
-		p.spawnParticle(o, t, i, explode)
+		p.spawnParticle(o, t, cx, i, explode)
 	}
 	p.pile = p.pile[:0]
 }
@@ -623,7 +625,7 @@ func (p *CatchPlayer) burstPlate(t float64) {
 		return
 	}
 	o := p.pile[len(p.pile)-1]
-	p.spawnParticle(o, t, 0, true)
+	p.spawnParticle(o, t, p.catcherX, 0, true)
 	p.pile = p.pile[:len(p.pile)-1]
 }
 
@@ -635,15 +637,16 @@ func (p *CatchPlayer) bananaShowerEnd(t float64) {
 			dir = -1.0
 		}
 		p.particles = append(p.particles, fruitParticle{
-			x:         clamp(p.catcherX+dir*float64(i%3)*12.0, 0, playfieldWidth),
-			y:         12.0,
-			vx:        dir * (0.08 + 0.025*float64(i)),
-			vy:        0.16 + 0.04*float64(i%3),
-			rot:       0,
-			vrot:      dir * 0.006,
+			x:         clamp(p.catcherX+dir*float64(i%4)*14.0, 0, playfieldWidth),
+			y:         14.0 + float64(i%3)*4.0,
+			vx:        dir * (0.14 + 0.03*float64(i%5)),
+			vy:        0.30 + 0.06*float64(i%4),
+			rot:       float64(i) * 0.45,
+			vrot:      dir * (0.007 + 0.0015*float64(i%3)),
 			alpha:     1,
 			color:     bananaColor,
 			fruitType: ObjBanana,
+			colorIdx:  i % 3,
 			time:      t,
 			life:      particleLife,
 		})
@@ -654,7 +657,7 @@ func (p *CatchPlayer) bananaShowerEnd(t float64) {
 // spawnParticle launches one caught-fruit debris particle from its plate offset.
 // explode=true (NewCombo) pops fruits upward and outward in a parabolic arc;
 // explode=false (Miss) drops them downward off the plate.
-func (p *CatchPlayer) spawnParticle(o *CatchObject, t float64, i int, explode bool) {
+func (p *CatchPlayer) spawnParticle(o *CatchObject, t, cx float64, i int, explode bool) {
 	halfW := math.Max(20.0, p.halfCatchWidth)
 	rel := clamp(o.CatchOffsetX/halfW, -1.0, 1.0)
 	// Deterministic per-fruit jitter in [-1, 1].
@@ -663,30 +666,30 @@ func (p *CatchPlayer) spawnParticle(o *CatchObject, t float64, i int, explode bo
 
 	var vx, vy, vrot, life float64
 	if explode {
-		// Radiate outward from plate center + pop upward into a clean parabolic arc.
+		// Radiate outward from plate center + launch upward in an osu!stable parabolic arc.
 		outDir := rel
-		if math.Abs(outDir) < 0.15 {
+		if math.Abs(outDir) < 0.18 {
 			if i%2 == 0 {
-				outDir = -0.35
+				outDir = -0.40
 			} else {
-				outDir = 0.35
+				outDir = 0.40
 			}
 		}
-		vx = outDir*0.14 + jitter*0.045
-		vy = 0.17 + 0.055*float64(i%4) + math.Abs(jitter)*0.04
-		vrot = (outDir + jitter*0.3) * 0.0055
+		vx = outDir*0.24 + jitter*0.08
+		vy = 0.34 + 0.045*float64(i%4) + math.Abs(jitter)*0.07
+		vrot = (outDir + jitter*0.4) * 0.008
 		life = particleLife
 	} else {
-		// Combo break: drop straight down with slight drift.
-		vx = jitter * 0.03
-		vy = 0.02
-		vrot = jitter * 0.003
-		life = 600.0
+		// Combo break: drop straight down off the plate with gentle drift.
+		vx = jitter * 0.04
+		vy = -0.02
+		vrot = jitter * 0.004
+		life = 640.0
 	}
 
 	p.particles = append(p.particles, fruitParticle{
-		x:         p.catcherX + o.CatchOffsetX,
-		y:         14.0 + float64(i%5)*3.2,
+		x:         cx + o.CatchOffsetX,
+		y:         14.0 + o.CatchOffsetY,
 		vx:        vx,
 		vy:        vy,
 		rot:       o.Rotation,
@@ -798,6 +801,16 @@ func (p *CatchPlayer) updateHP(dt float64) {
 }
 
 func (p *CatchPlayer) pushPile(o *CatchObject) {
+	// Stack overlapping caught fruits naturally upward on the plate (capped at 44 osu! px).
+	y := 0.0
+	for _, ex := range p.pile {
+		if math.Abs(ex.CatchOffsetX-o.CatchOffsetX) < 18.0 {
+			if nextY := ex.CatchOffsetY + 6.5; nextY > y {
+				y = nextY
+			}
+		}
+	}
+	o.CatchOffsetY = clamp(y, 0, 44.0)
 	p.pile = append(p.pile, o)
 	if len(p.pile) > pileLimit {
 		p.pile = p.pile[1:]
@@ -878,6 +891,7 @@ func (p *CatchPlayer) Reset() {
 		p.objects[i].Caught = false
 		p.objects[i].CatchTime = 0
 		p.objects[i].CatchOffsetX = 0
+		p.objects[i].CatchOffsetY = 0
 	}
 	p.nextIdx = 0
 	p.score, p.combo, p.maxCombo = 0, 0, 0

@@ -344,3 +344,58 @@ func TestTaikoRelaxSwellAndPopupNoStack(t *testing.T) {
 			p.notes[2].Judged, p.notes[2].Result, p.notes[2].Hits, p.notes[2].RequiredHits)
 	}
 }
+
+func TestTaikoDynamicSVScrollAndBarlineLock(t *testing.T) {
+	b := beatmap.NewBeatMap()
+	b.Mode = 1
+	b.Diff = difficulty.NewDifficulty(5, 5, 5, 5)
+	b.Timings.SliderMult = 1.4
+	// Red timing point at t=0 (120 BPM => 500ms/beat, 4/4 => barlines every 2000ms).
+	b.Timings.AddPoint(0, 500, 1, 1, 1, 4, false, false, false)
+	// Inherited 2.0x SV green line at t=1000 (-50 => ratio 0.5 => effBeatLen 250ms => 2x speed).
+	b.Timings.AddPoint(1000, -50, 1, 1, 1, 4, true, false, false)
+	b.Timings.FinalizePoints()
+
+	b.HitObjects = append(b.HitObjects,
+		objects.CreateObject([]string{"256", "192", "2000", "1", "0", "0:0:0:0:"}), // Note on barline 1
+	)
+
+	p := NewTaikoPlayer(b, nil, "SV", difficulty.None)
+	if len(p.notes) != 1 || len(p.barlines) < 2 {
+		t.Fatalf("expected 1 note and >=2 barlines, got notes=%d barlines=%d", len(p.notes), len(p.barlines))
+	}
+
+	// Velocity in [0, 1000) is v1; in [1000, 2000) is 2*v1.
+	// So scroll distance over [1000, 2000] must be exactly 2x the distance over [0, 1000]!
+	d01 := p.ScrollPosAt(1000) - p.ScrollPosAt(0)
+	d12 := p.ScrollPosAt(2000) - p.ScrollPosAt(1000)
+	if d01 <= 0 || d12 < d01*1.99 || d12 > d01*2.01 {
+		t.Fatalf("dynamic SV integral mismatch: d[0..1000]=%.4f d[1000..2000]=%.4f (want 2x)", d01, d12)
+	}
+
+	// Barline at t=2000 must have identical ScrollPos to the note at t=2000!
+	if p.barlines[1].Time != 2000 || p.barlines[1].ScrollPos != p.notes[0].StartScroll {
+		t.Fatalf("barline not locked to note across SV change: bl=(t=%.1f pos=%.4f) note=(t=%.1f pos=%.4f)",
+			p.barlines[1].Time, p.barlines[1].ScrollPos, p.notes[0].StartTime, p.notes[0].StartScroll)
+	}
+}
+
+func TestTaikoFlyOutArcPopulatedOnHitAndDrumroll(t *testing.T) {
+	b := beatmap.NewBeatMap()
+	b.Mode = 1
+	b.Diff = difficulty.NewDifficulty(5, 5, 5, 5)
+	b.Timings.AddPoint(0, 500, 1, 1, 1, 4, false, false, false)
+	b.Timings.FinalizePoints()
+	b.HitObjects = append(b.HitObjects,
+		objects.CreateObject([]string{"256", "192", "500", "1", "0", "0:0:0:0:"}),
+		objects.CreateObject([]string{"256", "192", "1000", "1", "2", "0:0:0:0:"}),
+	)
+
+	p := NewTaikoPlayer(b, nil, "Fly", difficulty.None)
+	for tm := 0.0; tm <= 1100.0; tm += 10.0 {
+		p.Update(tm)
+	}
+	if len(p.flyNotes) != 2 || p.flyNotes[0].isKat || !p.flyNotes[1].isKat {
+		t.Fatalf("expected 2 flyNotes (Don then Kat), got %+v", p.flyNotes)
+	}
+}

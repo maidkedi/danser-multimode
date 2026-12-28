@@ -54,6 +54,44 @@ var fruitColors = [4]color2.Color{
 	color2.NewRGBA(0.2, 0.75, 1.0, 1.0),
 }
 
+// bananaColors are the 3 osu!stable banana yellow/gold tint variants.
+var bananaColors = [3]color2.Color{
+	color2.NewIRGBA(255, 240, 0, 255),
+	color2.NewIRGBA(255, 192, 0, 255),
+	color2.NewIRGBA(214, 221, 28, 255),
+}
+
+func bananaTintAt(idx int, alpha float64) color2.Color {
+	i := ((idx % len(bananaColors)) + len(bananaColors)) % len(bananaColors)
+	return withAlpha(bananaColors[i], alpha)
+}
+
+// bananaFallScale computes osu!stable's smooth scale-in growth as a banana
+// enters from the top of the playfield (0.25x -> 1.0x over first 38% of fall).
+func bananaFallScale(progress, scaleMult float64) float64 {
+	if scaleMult <= 0 {
+		scaleMult = 1.0
+	}
+	t := clamp(progress/0.38, 0.0, 1.0)
+	ease := 1.0 - (1.0-t)*(1.0-t)*(1.0-t)
+	return (0.25 + 0.75*ease) * scaleMult
+}
+
+// catchBeamMetrics computes osu!stable combo + kiai scaling for per-fruit hit lighting:
+// small/subtle at low combo, taller/wider/brighter at high combo, boosted during Kiai.
+func catchBeamMetrics(combo int64, kiai bool) (heightFrac, widthMult, alphaMult float64) {
+	comboT := clamp(float64(combo)/200.0, 0.0, 1.0)
+	heightFrac = 0.28 + 0.50*comboT
+	widthMult = 0.65 + 0.50*comboT
+	alphaMult = 0.55 + 0.45*comboT
+	if kiai {
+		heightFrac = math.Min(0.96, heightFrac*1.22)
+		widthMult *= 1.18
+		alphaMult = math.Min(1.25, alphaMult*1.20)
+	}
+	return heightFrac, widthMult, alphaMult
+}
+
 // fruitTextures are the osu! stable skin texture names cycled with obj.ColorIndex.
 var fruitTextures = [4]string{"fruit-apple", "fruit-grapes", "fruit-orange", "fruit-pear"}
 
@@ -210,9 +248,13 @@ func (p *CatchPlayer) drawObjects(b *batch.QuadBatch, pfX, pfY, catcherY, scale,
 			td := fruitD * 0.28
 			drawFruitSkinRot(b, "fruit-drop", x, y, td, o.Rotation, withAlpha(col, a*0.85), a*0.85, false, 1.0*scale)
 		case ObjBanana:
-			bd := fruitD * 0.85
-			gold := color2.NewRGBA(1.0, 0.85, 0.2, f32(a))
-			drawFruitSkinRot(b, "fruit-bananas", x, y, bd, o.Rotation+progress*1.4, gold, a, false, 1.5*scale)
+			bd := fruitD * 0.90 * bananaFallScale(progress, o.ScaleMult)
+			spin := o.SpinRate
+			if spin == 0 {
+				spin = 2.0
+			}
+			gold := bananaTintAt(o.ColorIndex, a)
+			drawFruitSkinRot(b, "fruit-bananas", x, y, bd, o.Rotation+progress*spin, gold, a, false, 1.5*scale)
 		}
 	}
 }
@@ -310,6 +352,11 @@ func (p *CatchPlayer) drawCatcherBeam(b *batch.QuadBatch, pfX, catcherY, height,
 
 	b.SetAdditive(true)
 	baseW := p.catcherWidth * scale * 0.42
+	kiaiNow := p.kiaiActive(time)
+	kiaiPulse := 1.0
+	if kiaiNow {
+		kiaiPulse = 1.0 + 0.08*math.Sin((time/p.clockRate)*0.025)
+	}
 	for _, bm := range p.beams {
 		age := (time - bm.time) / p.clockRate
 		if age < 0 || age >= beamLife {
@@ -318,22 +365,29 @@ func (p *CatchPlayer) drawCatcherBeam(b *batch.QuadBatch, pfX, catcherY, height,
 		t := 1.0 - age/beamLife
 		fade := t * t
 		bx := pfX + bm.x*scale
-		beamH := beamHeight * height * (0.38 + 0.62*t)
-		col := fruitColorAt(bm.colorIdx, alpha*0.72*fade)
-		core := color2.NewRGBA(1, 1, 1, f32(alpha*0.85*fade))
+		isKiai := bm.kiai || kiaiNow
+		hFrac, wMult, aMult := catchBeamMetrics(bm.combo, isKiai)
+		pulse := 1.0
+		if isKiai {
+			pulse = kiaiPulse
+		}
+		beamH := hFrac * pulse * height * (0.38 + 0.62*t)
+		bw := baseW * wMult * pulse
+		col := fruitColorAt(bm.colorIdx, clamp(alpha*0.72*aMult*fade, 0, 1))
+		core := color2.NewRGBA(1, 1, 1, f32(clamp(alpha*0.85*aMult*fade, 0, 1)))
 
 		// Outer ComboColor plume rising straight up from (bx, catcherY).
 		b.SetColorM(col)
 		b.SetTranslation(vector.NewVec2d(bx, catcherY-beamH*0.48))
 		b.SetSubScale(1, 1)
-		b.SetScale(baseW*0.80, beamH*0.50)
+		b.SetScale(bw*0.80, beamH*0.50)
 		b.SetRotation(0)
 		b.DrawUnit(*rg)
 
 		// Bright white inner core anchored at the catch point.
 		b.SetColorM(core)
 		b.SetTranslation(vector.NewVec2d(bx, catcherY-beamH*0.40))
-		b.SetScale(baseW*0.44, beamH*0.42)
+		b.SetScale(bw*0.44, beamH*0.42)
 		b.DrawUnit(*rg)
 	}
 	b.SetAdditive(false)
@@ -501,8 +555,8 @@ func (p *CatchPlayer) drawPlateFruits(b *batch.QuadBatch, pfX, catcherY, scale, 
 			d = fruitD * 0.30
 		}
 		px := cx + o.CatchOffsetX*scale
-		// Rest the fruit cleanly ON TOP of the plate surface so it never overlaps the catcher's face.
-		py := catcherY - d*0.38 - float64(i%5)*3.2*scale
+		// Rest the fruit cleanly ON TOP of the plate surface, stacking overlapping fruits upward.
+		py := catcherY - d*0.38 - o.CatchOffsetY*scale
 		drawFruitSkinRot(b, name, px, py, d, o.Rotation, fruitColorAt(o.ColorIndex, alpha), alpha, o.HyperDash && showAura, 1.2*scale)
 	}
 }
@@ -538,7 +592,7 @@ func (p *CatchPlayer) drawParticles(b *batch.QuadBatch, pfX, catcherY, scale, al
 		case ObjBanana:
 			name = "fruit-bananas"
 			d = fruitD * 0.65
-			col = color2.NewRGBA(1.0, 0.85, 0.2, f32(a))
+			col = bananaTintAt(pt.colorIdx, a)
 		}
 		drawFruitSkinRot(b, name, x, y, d, pt.rot, col, a, pt.hyperDash && showAura, 1.2*scale)
 	}

@@ -97,3 +97,15 @@ func TestGameModeTagAndManiaTooltipKeyCount(t *testing.T) {
 		t.Fatalf("native 7K maniaTooltipKeyCount = %d, want 7", got)
 	}
 }
+
+func TestClampManiaScrollSpeed(t *testing.T) {
+	if got := clampManiaScrollSpeed(0); got != 1 {
+		t.Fatalf("clampManiaScrollSpeed(0) = %v, want 1", got)
+	}
+	if got := clampManiaScrollSpeed(26.5); got != 26.5 {
+		t.Fatalf("clampManiaScrollSpeed(26.5) = %v, want 26.5", got)
+	}
+	if got := clampManiaScrollSpeed(99); got != 40 {
+		t.Fatalf("clampManiaScrollSpeed(99) = %v, want 40", got)
+	}
+}

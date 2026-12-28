@@ -33,7 +33,10 @@ type CatchObject struct {
 	ColorIndex      int
 	NewCombo        bool
 	Rotation        float64 // deterministic osu!stable visual tilt (radians)
+	SpinRate        float64 // continuous fall spin rate (radians per fall, used by bananas)
+	ScaleMult       float64 // per-object scale variation (used by bananas)
 	CatchOffsetX    float64 // o.X - catcherX at catch time (playfield px)
+	CatchOffsetY    float64 // stacked height above plate surface (playfield px)
 	Judged          bool
 	Caught          bool
 	CatchTime       float64
@@ -401,6 +404,13 @@ func ConvertBeatmap(bMap *beatmap.BeatMap, mods difficulty.Modifier) []*CatchObj
 			o.Rotation = u * 0.45
 		case ObjBanana:
 			o.Rotation = u * 0.70
+			dir := 1.0
+			if (h>>16)&1 == 0 {
+				dir = -1.0
+			}
+			o.SpinRate = dir * (1.8 + float64((h>>17)&0xff)/255.0*2.0)
+			o.ScaleMult = 0.88 + float64((h>>25)&0x7f)/127.0*0.24
+			o.ColorIndex = int(h % 3)
 		default:
 			o.Rotation = u * 0.28
 		}

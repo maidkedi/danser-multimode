@@ -910,3 +910,84 @@ func TestManiaScoreV2AccuracyWeighting(t *testing.T) {
 		t.Fatalf("expected ScoreV2 acc %.6f (305/300 weighting), got %.6f", wantAcc, hud.Accuracy)
 	}
 }
+
+func TestManiaSVStopTeleportAndNegativeBPM(t *testing.T) {
+	bMap := beatmap.NewBeatMap()
+	bMap.Mode = 3
+	bMap.Diff = difficulty.NewDifficulty(5, 4, 8, 8)
+	// Reference BPM: 120 BPM (500ms) for 0..10000ms.
+	// 1000..2000: Stop SV (beatLen = 500000ms -> vel = 0.001, NOT clamped to 0.1)
+	// 2000..2010: Teleport SV (beatLen = 1ms -> vel = 500.0, NOT clamped to 10.0)
+	// 2010..3010: Negative SV (beatLen = -500ms -> vel = -1.0, reverse scroll)
+	// 3010..15000: Normal 120 BPM (500ms -> vel = 1.0, dominates MostCommonBeatLength)
+	bMap.ParsePoint("0,500,4,1,0,100,1,0")
+	bMap.ParsePoint("1000,500000,4,1,0,100,1,0")
+	bMap.ParsePoint("2000,1,4,1,0,100,1,0")
+	bMap.ParsePoint("2010,-500,4,1,0,100,1,0")
+	bMap.ParsePoint("3010,500,4,1,0,100,1,0")
+	bMap.FinalizePoints()
+	bMap.HitObjects = append(bMap.HitObjects,
+		objects.CreateObject([]string{"64", "192", "500", "1", "0", "0:0:0:0:"}),
+		objects.CreateObject([]string{"64", "192", "15000", "1", "0", "0:0:0:0:"}),
+	)
+
+	_, _, segs := ConvertBeatmap(bMap, difficulty.None)
+
+	// Stop SV [1000..2000]: delta should be 1000 * 0.001 = 1.0 (not 100.0!)
+	stopDelta := ScrollPosAt(segs, 2000) - ScrollPosAt(segs, 1000)
+	if math.Abs(stopDelta-1.0) > 1e-3 {
+		t.Fatalf("expected stop SV delta ~1.0, got %v", stopDelta)
+	}
+
+	// Teleport SV [2000..2010]: delta should be 10 * 500 = 5000.0 (not 100.0!)
+	tpDelta := ScrollPosAt(segs, 2010) - ScrollPosAt(segs, 2000)
+	if math.Abs(tpDelta-5000.0) > 1e-2 {
+		t.Fatalf("expected teleport SV delta ~5000.0, got %v", tpDelta)
+	}
+
+	// Negative SV [2010..3010]: delta should be 1000 * -1.0 = -1000.0 (reverse scroll!)
+	negDelta := ScrollPosAt(segs, 3010) - ScrollPosAt(segs, 2010)
+	if math.Abs(negDelta-(-1000.0)) > 1e-2 {
+		t.Fatalf("expected negative SV delta ~-1000.0, got %v", negDelta)
+	}
+}
+
+func TestManiaLivePPSmoothAndExactAtEnd(t *testing.T) {
+	bMap := beatmap.NewBeatMap()
+	bMap.Mode = 3
+	bMap.Diff = difficulty.NewDifficulty(5, 4, 8, 8)
+	// Build a realistic 120-note stream across 12 seconds with a mid-map diffspike.
+	for i := 0; i < 120; i++ {
+		tMs := 1000 + i*100
+		if i >= 40 && i < 80 {
+			tMs = 5000 + (i-40)*45
+		} else if i >= 80 {
+			tMs = 7000 + (i-80)*100
+		}
+		x := (i%4)*128 + 64
+		bMap.HitObjects = append(bMap.HitObjects,
+			objects.CreateObject([]string{fmt.Sprintf("%d", x), "192", fmt.Sprintf("%d", tMs), "1", "0", "0:0:0:0:"}))
+	}
+
+	p := NewManiaPlayer(bMap, nil, "SmoothPP", difficulty.None)
+	prevPP := 0.0
+	maxJump := 0.0
+	for tms := 0; tms <= 13000; tms += 16 {
+		p.Update(float64(tms))
+		pp := p.GetHUDState().PP
+		if math.IsNaN(pp) || math.IsInf(pp, 0) || pp < 0 {
+			t.Fatalf("invalid live PP %v at t=%d", pp, tms)
+		}
+		if d := pp - prevPP; d > maxJump {
+			maxJump = d
+		}
+		prevPP = pp
+	}
+	hud := p.GetHUDState()
+	if math.Abs(hud.PP-hud.SSPP) > 1e-6 {
+		t.Fatalf("expected final SS Live PP (%v) == SSPP (%v)", hud.PP, hud.SSPP)
+	}
+	if maxJump > hud.SSPP*0.15 {
+		t.Fatalf("expected smooth live PP climb, got single-frame jump %.2fpp (ssPP=%.2fpp)", maxJump, hud.SSPP)
+	}
+}

@@ -86,6 +86,7 @@ type ManiaPlayer struct {
 	ssPP         float64
 	strainCalc   *multimode.ManiaStarCalculator
 	curStars     float64
+	livePP       float64
 	lastHitTime  float64
 	lastHitDelta float64
 	hitEventSeq  int64
@@ -311,7 +312,9 @@ func (p *ManiaPlayer) Update(time float64) {
 	if p.lastTime > 0 && time < p.lastTime-50 {
 		p.Reset()
 	}
-	p.liveAudio = p.lastTime > 0 && time-p.lastTime >= 0 && time-p.lastTime < 100
+	prevTime := p.lastTime
+	dt := time - prevTime
+	p.liveAudio = prevTime > 0 && dt >= 0 && dt < 100
 	p.lastTime = time
 
 	wMax, w300, w200, w100, w50, wMiss := HitWindows(p.bMap.Diff.GetOD(), p.mods)
@@ -344,6 +347,42 @@ func (p *ManiaPlayer) Update(time float64) {
 		p.strainCalc.ProcessUpTo(time)
 		p.curStars = p.strainCalc.Stars()
 	}
+	p.updateLivePP(dt)
+}
+
+// updateLivePP computes a smooth progressive Live PP during gameplay that
+// avoids 400ms section-boundary step spikes and early-diffspike saturation,
+// while converging to the exact official final PP once all objects are judged.
+func (p *ManiaPlayer) updateLivePP(dt float64) {
+	counts := multimode.ManiaHitCounts{
+		N300G: p.CountGeki,
+		N300:  p.Count300,
+		N200:  p.CountKatu,
+		N100:  p.Count100,
+		N50:   p.Count50,
+		NMiss: p.CountMiss,
+	}
+	total := counts.Total()
+	if total <= 0 {
+		p.livePP = 0
+		return
+	}
+	if int(total) >= p.totalEvents {
+		p.livePP = multimode.CalculateManiaPP(p.stars, counts, p.mods)
+		return
+	}
+	progress := float64(total) / float64(p.totalEvents)
+	if progress > 1.0 {
+		progress = 1.0
+	}
+	target := multimode.CalculateManiaPP(p.curStars, counts, p.mods) * math.Pow(progress, 0.35)
+	if dt <= 0 || dt > 2000 {
+		p.livePP = target
+		return
+	}
+	const tauMs = 350.0
+	k := 1.0 - math.Exp(-dt/tauMs)
+	p.livePP += (target - p.livePP) * k
 }
 
 func (p *ManiaPlayer) applyReplayEvent(ev InputEvent, wMax, w300, w200, w100, w50, wMiss float64) {
@@ -860,18 +899,19 @@ func judgeColor(res int) color2.Color {
 
 // GetHUDState returns a snapshot for the shared multimode HUD.
 func (p *ManiaPlayer) GetHUDState() multimode.HUDState {
-	// Live PP from the real stable mania formula using the current hit counts
-	// and the strain accumulated up to the current song time. At the final
-	// timestamp this equals the Results Screen PP exactly.
-	counts := multimode.ManiaHitCounts{
-		N300G: p.CountGeki,
-		N300:  p.Count300,
-		N200:  p.CountKatu,
-		N100:  p.Count100,
-		N50:   p.Count50,
-		NMiss: p.CountMiss,
+	pp := p.livePP
+	total := p.CountGeki + p.Count300 + p.CountKatu + p.Count100 + p.Count50 + p.CountMiss
+	if total > 0 && int(total) >= p.totalEvents {
+		counts := multimode.ManiaHitCounts{
+			N300G: p.CountGeki,
+			N300:  p.Count300,
+			N200:  p.CountKatu,
+			N100:  p.Count100,
+			N50:   p.Count50,
+			NMiss: p.CountMiss,
+		}
+		pp = multimode.CalculateManiaPP(p.stars, counts, p.mods)
 	}
-	pp := multimode.CalculateManiaPP(p.curStars, counts, p.mods)
 
 	return multimode.HUDState{
 		Mode:        multimode.ModeMania,
@@ -962,6 +1002,7 @@ func (p *ManiaPlayer) Reset() {
 		p.strainCalc.Reset()
 	}
 	p.curStars = 0
+	p.livePP = 0
 	p.lastTime = 0
 	p.lastHitTime = 0
 	p.lastHitDelta = 0

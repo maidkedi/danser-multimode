@@ -154,6 +154,9 @@ func (o *MultiModeOverlay) Update(time float64) {
 	for len(o.keyCounts) < len(hud.KeyStates) {
 		o.keyCounts = append(o.keyCounts, 0)
 	}
+	for len(o.lastKeyStates) < len(hud.KeyStates) {
+		o.lastKeyStates = append(o.lastKeyStates, false)
+	}
 	for i := range hud.KeyStates {
 		if hud.KeyStates[i] && !o.lastKeyStates[i] {
 			o.keyCounts[i]++
@@ -532,10 +535,11 @@ func (o *MultiModeOverlay) drawModeHitCounter(batch *batch.QuadBatch, hud multim
 			{"X", hud.CountMiss, 1.0, 0.30, 0.30},
 		}
 	case multimode.ModeCatch:
+		// osu!catch: omit tiny droplets (Count50) from the 300/100/50 counter so
+		// droplets are not mislabeled as 50s; show Fruits (300), Drops (100), and Misses (X).
 		entries = []hitEntry{
 			{"300", hud.Count300, 0.35, 0.85, 1.0},
 			{"100", hud.Count100, 0.42, 0.96, 0.38},
-			{"50", hud.Count50, 1.0, 0.84, 0.25},
 			{"X", hud.CountMiss, 1.0, 0.30, 0.30},
 		}
 	default:
