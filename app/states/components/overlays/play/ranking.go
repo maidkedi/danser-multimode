@@ -175,23 +175,31 @@ func NewMultiModeRankingPanel(hud multimode.HUDState, bMap *beatmap.BeatMap, hit
 		scoreTime = time.Now()
 	}
 
+	perfectCombo := hud.CountMiss == 0 && hud.MaxCombo > 0
+	switch hud.Mode {
+	case multimode.ModeCatch:
+		perfectCombo = hud.CountMiss == 0 && hud.CountKatu == 0 && hud.MaxCombo > 0
+	case multimode.ModeMania:
+		perfectCombo = hud.PerfectCombo && hud.CountMiss == 0 && hud.MaxCombo > 0
+	}
+
 	return newRankingPanel(rankingData{
 		Mode:            hud.Mode,
 		Score:           hud.Score,
-		Combo:          hud.MaxCombo,
-		Count300:       hud.Count300,
-		Count100:       hud.Count100,
-		Count50:        hud.Count50,
-		CountGeki:      hud.CountGeki,
-		CountKatu:      hud.CountKatu,
-		CountMiss:      hud.CountMiss,
-		Accuracy:       hud.Accuracy,
-		PPTotal:        hud.PP,
-		GradeTex:       gradeTex,
-		PerfectCombo:   hud.CountMiss == 0 && hud.MaxCombo > 0,
-		PlayerName:     hud.PlayerName,
-		ScoreTime:      scoreTime,
-		Mods:           hud.Mods,
+		Combo:           hud.MaxCombo,
+		Count300:        hud.Count300,
+		Count100:        hud.Count100,
+		Count50:         hud.Count50,
+		CountGeki:       hud.CountGeki,
+		CountKatu:       hud.CountKatu,
+		CountMiss:       hud.CountMiss,
+		Accuracy:        hud.Accuracy,
+		PPTotal:         hud.PP,
+		GradeTex:        gradeTex,
+		PerfectCombo:    perfectCombo,
+		PlayerName:      hud.PlayerName,
+		ScoreTime:       scoreTime,
+		Mods:            hud.Mods,
 		ShowSliderStats: false,
 	}, bMap, hitError, hpGraph)
 }
@@ -234,7 +242,7 @@ func newRankingPanel(data rankingData, bMap *beatmap.BeatMap, hitError *HitError
 		go bgLoadFunc()
 	}
 
-	panel.loadMods(data.Mods)
+	panel.loadMods(data.Mods, data.Mode)
 
 	/*
 		v1.0: (0,74)
@@ -406,13 +414,16 @@ func newRankingPanel(data rankingData, bMap *beatmap.BeatMap, hitError *HitError
 	return panel
 }
 
-func (panel *RankingPanel) loadMods(mods difficulty.Modifier) {
+func (panel *RankingPanel) loadMods(mods difficulty.Modifier, mode int64) {
 	names := mods.StringFull()
 
 	offset := -64.0
 	for i, s := range names {
 		if !settings.Gameplay.Mods.ShowLazerMod && s == "Lazer" {
 			continue
+		}
+		if mode == multimode.ModeMania && s == "LastMod" {
+			s = "Mirror"
 		}
 		modSpriteName := "selection-mod-" + strings.ToLower(s)
 

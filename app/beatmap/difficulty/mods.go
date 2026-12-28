@@ -486,6 +486,12 @@ func (mods Modifier) GetIncompatibleMods(lazer bool) Modifier {
 }
 
 func (mods Modifier) GetIncompatibleCombo() Modifier {
+	return mods.GetIncompatibleComboForMode(0)
+}
+
+// GetIncompatibleComboForMode checks mod compatibility with mode-specific rules
+// (e.g. osu!mania allows HardRock + Mirror together).
+func (mods Modifier) GetIncompatibleComboForMode(mode int64) Modifier {
 	if mods == None {
 		return None
 	}
@@ -513,6 +519,13 @@ func (mods Modifier) GetIncompatibleCombo() Modifier {
 		mod := Modifier(1 << i)
 
 		incompat := mods & mod.GetIncompatibleMods(mods.Active(Lazer))
+		if mode == 3 { // osu!mania permits HardRock + Mirror
+			if mod == HardRock {
+				incompat &= ^Mirror
+			} else if mod == Mirror {
+				incompat &= ^HardRock
+			}
+		}
 		if mods.Active(mod) && incompat > 0 {
 			return mod | incompat
 		}

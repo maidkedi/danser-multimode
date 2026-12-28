@@ -4,6 +4,7 @@ package taiko
 
 import (
 	"math"
+	"sort"
 	"time"
 
 	"github.com/wieku/danser-go/app/beatmap"
@@ -87,22 +88,27 @@ type TaikoPlayer struct {
 	count100  int64
 	count50   int64
 	countMiss int64
+	countGeki int64
+	countKatu int64
 
-	stars        float64
-	attrs        multimode.TaikoDifficultyAttrs
-	ssPP         float64
-	strainCalc   *multimode.TaikoStarCalculator
-	curAttrs     multimode.TaikoDifficultyAttrs
-	isConvert    bool
-	totalHitObjs int64
-	strainPeaks  []float64
-	popups       []judgementPopup
-	flyNotes     []flyNote
-	lastHitTime  float64
-	lastHitDelta float64
-	hitEventSeq  int64
-	scoreTime    time.Time
-	liveAudio    bool
+	stars            float64
+	attrs            multimode.TaikoDifficultyAttrs
+	ssPP             float64
+	strainCalc       *multimode.TaikoStarCalculator
+	curAttrs         multimode.TaikoDifficultyAttrs
+	lastStrainJudged int64
+	isConvert        bool
+	totalHitObjs     int64
+	strainPeaks      []float64
+	popups           []judgementPopup
+	flyNotes         []flyNote
+	lastHitTime      float64
+	lastHitDelta     float64
+	hitEventSeq      int64
+	pendingHitErrors []multimode.HitErrorEvent
+	keyPressCounts   [keyCount]int64
+	scoreTime        time.Time
+	liveAudio        bool
 }
 
 // SetScoreTime sets the replay timestamp shown on the results screen.
@@ -227,11 +233,16 @@ func decodeReplayEvents(frames []*rplpa.ReplayData) []inputEvent {
 
 	t := 0.0
 	for _, f := range frames {
-		if f.Time == -12345 {
+		if f == nil || f.Time == -12345 {
 			continue
 		}
 
 		t += float64(f.Time)
+
+		// Skip osu!stable lead-in placeholder frames (MouseY == -500).
+		if f.MouseY == -500 {
+			continue
+		}
 
 		kp := f.KeyPressed
 		if kp == nil {
@@ -253,6 +264,10 @@ func decodeReplayEvents(frames []*rplpa.ReplayData) []inputEvent {
 			events = append(events, inputEvent{time: t, isKat: i == 1 || i == 3, isLeft: i < 2})
 		}
 	}
+
+	sort.SliceStable(events, func(i, j int) bool {
+		return events[i].time < events[j].time
+	})
 
 	return events
 }
@@ -347,18 +362,43 @@ func (p *TaikoPlayer) Update(time float64) {
 
 	if p.strainCalc != nil {
 		p.strainCalc.ProcessUpTo(time)
+		totalJudged := p.count300 + p.count100 + p.count50 + p.countMiss
+		if totalJudged != p.lastStrainJudged {
+			p.lastStrainJudged = totalJudged
+			if cur := p.strainCalc.Attributes(); cur.StarRating > 0 {
+				p.curAttrs = cur
+			}
+		}
+	}
+
+	// osu!stable Taiko checks clear gauge (>= 0.8) only after all notes are judged.
+	if !p.isAutoplay && !p.mods.Active(difficulty.NoFail) && len(p.notes) > 0 {
+		allJudged := true
+		for _, n := range p.notes {
+			if !n.Judged {
+				allJudged = false
+				break
+			}
+		}
+		if allJudged && p.hp < 0.8 {
+			p.failed = true
+		}
 	}
 }
 
 func (p *TaikoPlayer) handleInput(ev inputEvent) {
 	if ev.isLeft && ev.isKat {
 		p.leftKatTime = ev.time
+		p.keyPressCounts[0]++
 	} else if ev.isLeft {
 		p.leftDonTime = ev.time
+		p.keyPressCounts[1]++
 	} else if ev.isKat {
 		p.rightKatTime = ev.time
+		p.keyPressCounts[3]++
 	} else {
 		p.rightDonTime = ev.time
+		p.keyPressCounts[2]++
 	}
 
 	// osu!stable Big Note double-hit: a second press of the same colour from
@@ -375,8 +415,10 @@ func (p *TaikoPlayer) handleInput(ev inputEvent) {
 			p.score += p.lastBigScore
 		}
 		if p.lastBigNote.Result == 300 {
+			p.countGeki++
 			p.replaceOrPushJudgement("300k", colGreat, ev.time)
 		} else if p.lastBigNote.Result == 100 {
+			p.countKatu++
 			p.replaceOrPushJudgement("100k", colGood, ev.time)
 		}
 		if p.liveAudio {
@@ -427,23 +469,29 @@ func (p *TaikoPlayer) handleInput(ev inputEvent) {
 			}
 			return
 		}
-		n.Hits++
-		n.HitTime = ev.time
-		rollScore := 300.0
-		if n.IsBig {
-			rollScore = 600.0
+		maxRollTicks := len(n.Ticks)
+		if maxRollTicks < 1 {
+			maxRollTicks = 1
 		}
-		rollPts := int64(math.Floor(rollScore * kiai * p.modMultiplier()))
-		if p.mods.Active(difficulty.ScoreV2) {
-			p.v2Bonus += rollPts
-			p.updateScoreV2()
-		} else {
-			p.score += rollPts
-		}
-		p.addHP(0.005)
-		p.flyNotes = append(p.flyNotes, flyNote{isKat: ev.isKat, isBig: n.IsBig, hitTime: ev.time})
-		if len(p.flyNotes) > 48 {
-			p.flyNotes = p.flyNotes[len(p.flyNotes)-48:]
+		if n.Hits < maxRollTicks {
+			n.Hits++
+			n.HitTime = ev.time
+			rollScore := 300.0
+			if n.IsBig {
+				rollScore = 600.0
+			}
+			rollPts := int64(math.Floor(rollScore * kiai * p.modMultiplier()))
+			if p.mods.Active(difficulty.ScoreV2) {
+				p.v2Bonus += rollPts
+				p.updateScoreV2()
+			} else {
+				p.score += rollPts
+			}
+			p.addHP(0.005)
+			p.flyNotes = append(p.flyNotes, flyNote{isKat: ev.isKat, isBig: n.IsBig, hitTime: ev.time})
+			if len(p.flyNotes) > 48 {
+				p.flyNotes = p.flyNotes[len(p.flyNotes)-48:]
+			}
 		}
 		if p.liveAudio {
 			multimode.PlayTaikoHit(p.bMap, ev.time, ev.isKat, n.IsBig, int64(n.Index))
@@ -453,12 +501,18 @@ func (p *TaikoPlayer) handleInput(ev inputEvent) {
 
 	idx, diff := p.earliestNoteCandidate(ev.time)
 	if idx < 0 {
+		if p.liveAudio {
+			multimode.PlayTaikoEmptyHit(p.bMap, ev.time, ev.isKat, -1)
+		}
 		return
 	}
 
 	n := p.notes[idx]
 	// Relax (RX) automatically matches the note's Don/Kat colour.
 	if !p.mods.Active(difficulty.Relax) && (n.Type == NoteKat) != ev.isKat {
+		if p.liveAudio {
+			multimode.PlayTaikoEmptyHit(p.bMap, ev.time, ev.isKat, int64(n.Index))
+		}
 		p.judgeMiss(n)
 		return
 	}
@@ -469,6 +523,9 @@ func (p *TaikoPlayer) handleInput(ev inputEvent) {
 	if diff <= p.greatWin-0.5 {
 		result = 300
 	} else if diff > p.goodWin-0.5 {
+		if p.liveAudio {
+			multimode.PlayTaikoEmptyHit(p.bMap, ev.time, ev.isKat, int64(n.Index))
+		}
 		p.judgeMiss(n)
 		return
 	}
@@ -480,6 +537,7 @@ func (p *TaikoPlayer) handleInput(ev inputEvent) {
 	p.lastHitTime = ev.time
 	p.lastHitDelta = ev.time - n.StartTime
 	p.hitEventSeq++
+	p.pendingHitErrors = append(p.pendingHitErrors, multimode.HitErrorEvent{Time: ev.time, Delta: p.lastHitDelta})
 	p.flyNotes = append(p.flyNotes, flyNote{isKat: ev.isKat, isBig: n.IsBig, hitTime: ev.time})
 	if len(p.flyNotes) > 48 {
 		p.flyNotes = p.flyNotes[len(p.flyNotes)-48:]
@@ -572,6 +630,9 @@ func (p *TaikoPlayer) judgeMiss(n *TaikoNote) {
 	n.Result = 0
 	n.HitTime = -1
 
+	if p.combo >= 20 && p.liveAudio {
+		multimode.PlayComboBreak()
+	}
 	p.combo = 0
 	p.countMiss++
 	p.addHP(-0.05)
@@ -582,8 +643,9 @@ func (p *TaikoPlayer) judgeMiss(n *TaikoNote) {
 
 	p.pushJudgement("Miss", colMiss, n.StartTime)
 
+	// osu!stable Taiko never fails mid-map on 0 HP; only SD/PF fail mid-map.
 	if !p.isAutoplay && !p.mods.Active(difficulty.NoFail) {
-		if p.hp <= 0 || p.mods.Active(difficulty.SuddenDeath) || p.mods.Active(difficulty.Perfect) {
+		if p.mods.Active(difficulty.SuddenDeath) || p.mods.Active(difficulty.Perfect) {
 			p.failed = true
 		}
 	}
@@ -730,49 +792,58 @@ func taikoSilverMods(mods difficulty.Modifier) bool {
 func (p *TaikoPlayer) GetHUDState() multimode.HUDState {
 	acc := p.accuracy()
 
-	// Progressive Live PP using TaikoStarCalculator so Live PP at map end == Results PP.
+	// Use cached progressive attributes updated in Update() (avoids re-sorting strain arrays every frame).
 	totalJudged := p.count300 + p.count100 + p.count50 + p.countMiss
 	attrsNow := p.attrs
-	if totalJudged < p.totalHitObjs && p.strainCalc != nil {
-		cur := p.strainCalc.Attributes()
-		if cur.StarRating > 0 {
-			p.curAttrs = cur
-			attrsNow = cur
-		}
+	if totalJudged < p.totalHitObjs && p.curAttrs.StarRating > 0 {
+		attrsNow = p.curAttrs
 	}
 	pp := multimode.CalculateTaikoPPFromAttrs(attrsNow, p.greatWin-0.5, p.count300, p.count100, p.countMiss, p.mods, p.isConvert)
 
-	const keyFlashMs = 55.0
+	clockRate := multimode.ClockRate(p.mods)
+	keyFlashMs := 55.0 * clockRate
 	k1 := p.lastTime-p.leftKatTime >= 0 && p.lastTime-p.leftKatTime <= keyFlashMs
 	d1 := p.lastTime-p.leftDonTime >= 0 && p.lastTime-p.leftDonTime <= keyFlashMs
 	d2 := p.lastTime-p.rightDonTime >= 0 && p.lastTime-p.rightDonTime <= keyFlashMs
 	k2 := p.lastTime-p.rightKatTime >= 0 && p.lastTime-p.rightKatTime <= keyFlashMs
 
+	var pending []multimode.HitErrorEvent
+	if len(p.pendingHitErrors) > 0 {
+		pending = make([]multimode.HitErrorEvent, len(p.pendingHitErrors))
+		copy(pending, p.pendingHitErrors)
+		p.pendingHitErrors = p.pendingHitErrors[:0]
+	}
+
 	return multimode.HUDState{
-		Mode:         multimode.ModeTaiko,
-		Score:        p.score,
-		Combo:        p.combo,
-		MaxCombo:     p.maxCombo,
-		Accuracy:     acc,
-		HP:           p.hp,
-		PP:           pp,
-		SSPP:         p.ssPP,
-		Stars:        p.stars,
-		Grade:        multimode.GradeFromAccMods(acc, p.countMiss, taikoSilverMods(p.mods), p.mods, multimode.ModeTaiko),
-		Count300:     p.count300,
-		Count100:     p.count100,
-		Count50:      p.count50,
-		CountMiss:    p.countMiss,
-		PlayerName:   p.name,
-		ScoreTime:    p.scoreTime,
-		Mods:         p.mods,
-		Failed:       p.failed,
-		IsAutoplay:   p.isAutoplay,
-		LastHitTime:  p.lastHitTime,
-		LastHitDelta: p.lastHitDelta,
-		HitEventSeq:  p.hitEventSeq,
-		KeyLabels:    []string{"K1", "D1", "D2", "K2"},
-		KeyStates:    []bool{k1, d1, d2, k2},
+		Mode:             multimode.ModeTaiko,
+		Score:            p.score,
+		Combo:            p.combo,
+		MaxCombo:         p.maxCombo,
+		Accuracy:         acc,
+		HP:               p.hp,
+		PP:               pp,
+		SSPP:             p.ssPP,
+		Stars:            p.stars,
+		Grade:            multimode.GradeFromCounts(multimode.ModeTaiko, p.count300, p.countGeki, p.count100, p.countKatu, p.count50, p.countMiss, acc, taikoSilverMods(p.mods)),
+		Count300:         p.count300,
+		Count100:         p.count100,
+		Count50:          p.count50,
+		CountMiss:        p.countMiss,
+		CountGeki:        p.countGeki,
+		CountKatu:        p.countKatu,
+		PlayerName:       p.name,
+		ScoreTime:        p.scoreTime,
+		Mods:             p.mods,
+		Failed:           p.failed,
+		IsAutoplay:       p.isAutoplay,
+		PerfectCombo:     p.countMiss == 0 && p.maxCombo > 0,
+		LastHitTime:      p.lastHitTime,
+		LastHitDelta:     p.lastHitDelta,
+		HitEventSeq:      p.hitEventSeq,
+		PendingHitErrors: pending,
+		KeyLabels:        []string{"K1", "D1", "D2", "K2"},
+		KeyStates:        []bool{k1, d1, d2, k2},
+		KeyPressCounts:   []int64{p.keyPressCounts[0], p.keyPressCounts[1], p.keyPressCounts[2], p.keyPressCounts[3]},
 	}
 }
 func (p *TaikoPlayer) IsFailed() bool {
@@ -803,13 +874,20 @@ func (p *TaikoPlayer) Reset() {
 	p.v2Bonus = 0
 	p.combo = 0
 	p.maxCombo = 0
-	p.hp = 0.5
+	p.hp = 0.0
 	p.failed = false
 
 	p.count300 = 0
 	p.count100 = 0
 	p.count50 = 0
 	p.countMiss = 0
+	p.countGeki = 0
+	p.countKatu = 0
+	p.lastStrainJudged = -1
+	p.pendingHitErrors = p.pendingHitErrors[:0]
+	for i := range p.keyPressCounts {
+		p.keyPressCounts[i] = 0
+	}
 
 	p.popups = p.popups[:0]
 	p.flyNotes = p.flyNotes[:0]

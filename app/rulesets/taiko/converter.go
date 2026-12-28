@@ -180,9 +180,19 @@ func ConvertBeatmap(bMap *beatmap.BeatMap, mods difficulty.Modifier) ([]*TaikoNo
 			}
 
 			if duration < 2*baseBeatLen {
+				edgeSamples := o.GetEdgeSamples()
 				endLimit := o.StartTime + duration + spacing/8
+				idx := 0
 				for t := o.StartTime; t <= endLimit; t += spacing {
-					kat, big := classifyTaikoHit(o.HitSound)
+					hs := o.HitSound
+					if len(edgeSamples) > 0 {
+						eIdx := idx
+						if eIdx >= len(edgeSamples) {
+							eIdx = len(edgeSamples) - 1
+						}
+						hs = edgeSamples[eIdx]
+					}
+					kat, big := classifyTaikoHit(hs)
 					notes = append(notes, &TaikoNote{
 						Type:        katType(kat),
 						IsBig:       big,
@@ -190,6 +200,7 @@ func ConvertBeatmap(bMap *beatmap.BeatMap, mods difficulty.Modifier) ([]*TaikoNo
 						EndTime:     t,
 						ScrollSpeed: scrollSpeedAt(bMap, t),
 					})
+					idx++
 				}
 			} else {
 				notes = append(notes, makeDrumroll(bMap, o, baseBeatLen, tickRate, duration))

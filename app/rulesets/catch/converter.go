@@ -31,7 +31,9 @@ type CatchObject struct {
 	HyperDash       bool
 	DistanceToHyper float64
 	ColorIndex      int
+	HitSound        int
 	NewCombo        bool
+	StreamGroup     int     // >0 for objects belonging to the same JuiceStream (shifted together under HR)
 	Rotation        float64 // deterministic osu!stable visual tilt (radians)
 	SpinRate        float64 // continuous fall spin rate (radians per fall, used by bananas)
 	ScaleMult       float64 // per-object scale variation (used by bananas)
@@ -206,6 +208,7 @@ func addCircle(o *objects.Circle, colorIdx int, newCombo bool, out *[]*CatchObje
 		Time:       o.GetStartTime(),
 		X:          clamp(float64(o.GetStartPosition().X), 0, playfieldWidth),
 		ColorIndex: colorIdx,
+		HitSound:   o.HitSound,
 		NewCombo:   newCombo,
 	})
 }
@@ -367,17 +370,26 @@ func ConvertBeatmap(bMap *beatmap.BeatMap, mods difficulty.Modifier) []*CatchObj
 
 	rng := NewLegacyRandom(1337)
 	out := make([]*CatchObject, 0, len(bMap.HitObjects)*8)
+	streamID := 0
 
 	for _, obj := range bMap.HitObjects {
 		colorIdx := int(obj.GetComboSet())
 		if colorIdx < 0 {
 			colorIdx = 0
 		}
+		startIdx := len(out)
 		switch o := obj.(type) {
 		case *objects.Circle:
 			addCircle(o, colorIdx, obj.IsNewCombo(), &out)
 		case *objects.Slider:
+			streamID++
 			addSlider(bMap, o, rng, colorIdx, obj.IsNewCombo(), &out)
+			for j := startIdx; j < len(out); j++ {
+				out[j].StreamGroup = streamID
+				if out[j].HitSound == 0 {
+					out[j].HitSound = o.HitSound
+				}
+			}
 		case *objects.Spinner:
 			addSpinner(o, rng, colorIdx, &out)
 		}
@@ -385,13 +397,14 @@ func ConvertBeatmap(bMap *beatmap.BeatMap, mods difficulty.Modifier) []*CatchObj
 
 	applyModOffsets(&out, mods)
 	if mods.Active(difficulty.HardRock) {
-		// Single osu!stable HR offset pass: seeded (1337) horizontal walk on
-		// fruits & juice-stream anchors, before the HyperDash computation.
-		applyHRHorizontalWalk(&out, NewLegacyRandom(1337))
+		// osu!stable HR offset pass: shares the conversion LegacyRandom(1337) stream
+		// and shifts entire JuiceStreams together rather than jittering each droplet.
+		applyHRHorizontalWalk(&out, rng)
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Time < out[j].Time })
 	applyHyperDash(&out, CatcherWidth(cs))
 
+	lastNonBananaColor := -1
 	for i, o := range out {
 		o.Index = i
 		// Deterministic osu!stable-style visual tilt per fruit/droplet.
@@ -414,8 +427,11 @@ func ConvertBeatmap(bMap *beatmap.BeatMap, mods difficulty.Modifier) []*CatchObj
 		default:
 			o.Rotation = u * 0.28
 		}
-		if i > 0 && o.Type == ObjFruit && o.ColorIndex != out[i-1].ColorIndex {
-			o.NewCombo = true
+		if o.Type != ObjBanana {
+			if lastNonBananaColor >= 0 && o.Type == ObjFruit && o.ColorIndex != lastNonBananaColor {
+				o.NewCombo = true
+			}
+			lastNonBananaColor = o.ColorIndex
 		}
 	}
 	return out
@@ -430,24 +446,69 @@ func applyModOffsets(out *[]*CatchObject, mods difficulty.Modifier) {
 }
 
 // applyHRHorizontalWalk reproduces the osu!stable osu!catch HardRock playfield
-// offset pass: fruits and juice-stream anchors (bananas exempt) receive a
-// deterministic seeded (1337) bounded horizontal walk offset that resets after
-// long gaps (>1000ms) so objects never drift permanently into a playfield edge.
+// offset pass using the shared LegacyRandom(1337) stream: offsets scale with dt
+// and shift entire JuiceStreams uniformly so droplets stay aligned to the path.
 func applyHRHorizontalWalk(out *[]*CatchObject, rng *LegacyRandom) {
-	const maxHRWalkOffset = 48.0
-	walk := 0.0
-	lastTime := -1e9
-	for _, o := range *out {
+	var lastPos float64
+	hasLast := false
+	lastTime := 0.0
+	objs := *out
+
+	for i := 0; i < len(objs); {
+		o := objs[i]
 		if o.Type == ObjBanana {
+			i++
 			continue
 		}
-		if o.Time-lastTime > 1000.0 {
-			walk = rng.NextRange(-hrWalkStep, hrWalkStep)
-		} else {
-			walk = clamp(walk+rng.NextRange(-hrWalkStep, hrWalkStep), -maxHRWalkOffset, maxHRWalkOffset)
+
+		// Collect the contiguous JuiceStream group (or single fruit).
+		end := i + 1
+		if o.StreamGroup > 0 {
+			for end < len(objs) && objs[end].StreamGroup == o.StreamGroup {
+				end++
+			}
 		}
-		o.X = clamp(o.X+walk, 0, playfieldWidth)
-		lastTime = o.Time
+
+		if !hasLast {
+			lastPos = o.X
+			lastTime = o.Time
+			hasLast = true
+			i = end
+			continue
+		}
+
+		dt := math.Max(0, o.Time-lastTime)
+		maxOffset := math.Min(64.0, dt*0.25)
+		if maxOffset > 1.0 {
+			offset := rng.NextRange(0, maxOffset)
+			if rng.Next()%2 == 0 {
+				offset = -offset
+			}
+			// Clamp offset so every object in the group remains within [0, playfieldWidth].
+			minX, maxX := objs[i].X, objs[i].X
+			for j := i + 1; j < end; j++ {
+				if objs[j].X < minX {
+					minX = objs[j].X
+				}
+				if objs[j].X > maxX {
+					maxX = objs[j].X
+				}
+			}
+			if minX+offset < 0 {
+				offset = -minX
+			}
+			if maxX+offset > playfieldWidth {
+				offset = playfieldWidth - maxX
+			}
+			for j := i; j < end; j++ {
+				objs[j].X = clamp(objs[j].X+offset, 0, playfieldWidth)
+			}
+		}
+		_ = lastPos
+
+		lastPos = objs[end-1].X
+		lastTime = objs[end-1].Time
+		i = end
 	}
 }
 

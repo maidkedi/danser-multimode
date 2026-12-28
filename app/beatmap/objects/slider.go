@@ -104,6 +104,11 @@ type Slider struct {
 	lastScorePoint int
 }
 
+// GetEdgeSamples returns the per-edge hitsound bitmasks for this slider.
+func (slider *Slider) GetEdgeSamples() []int {
+	return slider.samples
+}
+
 func NewSlider(data []string) *Slider {
 	slider := &Slider{
 		HitObject: commonParse(data, 10),

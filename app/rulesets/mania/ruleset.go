@@ -82,16 +82,19 @@ type ManiaPlayer struct {
 	failed   bool
 	lastTime float64
 
-	stars        float64
-	ssPP         float64
-	strainCalc   *multimode.ManiaStarCalculator
-	curStars     float64
-	livePP       float64
-	lastHitTime  float64
-	lastHitDelta float64
-	hitEventSeq  int64
-	scoreTime    time.Time
-	liveAudio    bool
+	stars            float64
+	ssPP             float64
+	strainCalc       *multimode.ManiaStarCalculator
+	curStars         float64
+	livePP           float64
+	lastHitTime      float64
+	lastHitDelta     float64
+	hitEventSeq      int64
+	pendingHitErrors []multimode.HitErrorEvent
+	keyPressCounts   []int64
+	comboBroken      bool
+	scoreTime        time.Time
+	liveAudio        bool
 }
 
 // SetScoreTime sets the replay timestamp shown on the results screen.
@@ -145,7 +148,36 @@ func HitWindows(od float64, mods difficulty.Modifier) (wMax, w300, w200, w100, w
 // NewManiaPlayer creates a mania player from a beatmap and an osu!stable .osr
 // replay (an empty replay enables autoplay).
 func NewManiaPlayer(bMap *beatmap.BeatMap, replayFrames []*rplpa.ReplayData, playerName string, mods difficulty.Modifier) *ManiaPlayer {
-	notes, keyCount, scrollTable := ConvertBeatmap(bMap, mods)
+	// Extract osu!stable Random mod seed from the -12345 trailing replay frame.
+	var replaySeed int64
+	for _, f := range replayFrames {
+		if f != nil && f.Time == -12345 {
+			if f.MouseX != 0 {
+				replaySeed = int64(f.MouseX)
+			} else if f.KeyPressed != nil {
+				var mask int64
+				if f.KeyPressed.LeftClick {
+					mask |= 1
+				}
+				if f.KeyPressed.RightClick {
+					mask |= 2
+				}
+				if f.KeyPressed.Key1 {
+					mask |= 4
+				}
+				if f.KeyPressed.Key2 {
+					mask |= 8
+				}
+				if f.KeyPressed.Smoke {
+					mask |= 16
+				}
+				replaySeed = mask
+			}
+			break
+		}
+	}
+
+	notes, keyCount, scrollTable := ConvertBeatmapWithSeed(bMap, mods, replaySeed)
 
 	barLines := BuildBarLines(bMap, notes)
 	barLineScrolls := make([]float64, len(barLines))
@@ -164,6 +196,7 @@ func NewManiaPlayer(bMap *beatmap.BeatMap, replayFrames []*rplpa.ReplayData, pla
 		barLineScrolls: barLineScrolls,
 		refBase:        MostCommonBeatLength(bMap, notes),
 		keyStates:      make([]bool, keyCount),
+		keyPressCounts: make([]int64, keyCount),
 		colFlashTime:   make([]float64, keyCount),
 		colReleaseTime: make([]float64, keyCount),
 		keyLabels:      buildKeyLabels(keyCount),
@@ -317,17 +350,9 @@ func (p *ManiaPlayer) Update(time float64) {
 	p.liveAudio = prevTime > 0 && dt >= 0 && dt < 100
 	p.lastTime = time
 
+	// osu!stable Mania hit windows are defined in beatmap time; DT/HT naturally
+	// scale real-time windows via playback speed without scaling beatmap-time deltas.
 	wMax, w300, w200, w100, w50, wMiss := HitWindows(p.bMap.Diff.GetOD(), p.mods)
-	// Replay/note timestamps live in beatmap time, while osu!stable hit windows
-	// are defined in real time: scale by ClockRate (DT/NC = 1.5, HT = 0.75).
-	if rate := multimode.ClockRate(p.mods); rate != 1.0 {
-		wMax *= rate
-		w300 *= rate
-		w200 *= rate
-		w100 *= rate
-		w50 *= rate
-		wMiss *= rate
-	}
 
 	for p.inputIdx < len(p.events) && p.events[p.inputIdx].time <= time {
 		ev := p.events[p.inputIdx]
@@ -386,8 +411,12 @@ func (p *ManiaPlayer) updateLivePP(dt float64) {
 }
 
 func (p *ManiaPlayer) applyReplayEvent(ev InputEvent, wMax, w300, w200, w100, w50, wMiss float64) {
+	wasDown := p.keyStates[ev.col]
 	p.keyStates[ev.col] = ev.down
 	if ev.down {
+		if !wasDown && ev.col < len(p.keyPressCounts) {
+			p.keyPressCounts[ev.col]++
+		}
 		p.colFlashTime[ev.col] = ev.time
 		p.judgeHead(ev.col, ev.time, wMax, w300, w200, w100, w50, wMiss)
 	} else {
@@ -397,6 +426,7 @@ func (p *ManiaPlayer) applyReplayEvent(ev InputEvent, wMax, w300, w200, w100, w5
 }
 
 func (p *ManiaPlayer) advanceNotes(t, wMiss float64) {
+	scoreV2 := p.mods.Active(difficulty.ScoreV2)
 	for p.firstActive < len(p.notes) {
 		n := p.notes[p.firstActive]
 		if n.HeadJudged && (!n.IsHold || n.TailJudged) {
@@ -413,7 +443,7 @@ func (p *ManiaPlayer) advanceNotes(t, wMiss float64) {
 		if !n.IsHold {
 			continue
 		}
-		if n.Holding && !n.TailJudged && !n.Dropped {
+		if !scoreV2 && n.Holding && !n.TailJudged && !n.Dropped {
 			for p.nextTick[n.Index] > 0 && p.nextTick[n.Index] <= t && p.nextTick[n.Index] < n.EndTime {
 				p.combo++
 				if p.combo > p.maxCombo {
@@ -425,7 +455,12 @@ func (p *ManiaPlayer) advanceNotes(t, wMiss float64) {
 		}
 		if n.HeadJudged && !n.TailJudged {
 			if n.EndTime+wMiss*1.5 < t {
-				p.judgeTailResult(n, judgeMiss, t, false)
+				// osu!stable ScoreV1 awards 50 on LN overhold; ScoreV2 awards Miss.
+				overholdRes := judge50
+				if scoreV2 {
+					overholdRes = judgeMiss
+				}
+				p.judgeTailResult(n, overholdRes, t, false)
 			}
 		}
 	}
@@ -511,6 +546,7 @@ func (p *ManiaPlayer) judgeHead(col int, t float64, wMax, w300, w200, w100, w50,
 		p.lastHitTime = t
 		p.lastHitDelta = t - target.StartTime
 		p.hitEventSeq++
+		p.pendingHitErrors = append(p.pendingHitErrors, multimode.HitErrorEvent{Time: t, Delta: p.lastHitDelta})
 		if p.liveAudio {
 			multimode.PlayManiaHit(p.bMap, t, target.HitSound, int64(target.Index), target.Column, p.keyCount)
 		}
@@ -542,7 +578,11 @@ func (p *ManiaPlayer) judgeTail(col int, t float64, wMax, w300, w200, w100, w50,
 	}
 
 	if t < best.EndTime-wMiss*1.5 {
-		p.judgeTailResult(best, judge50, t, true)
+		dropRes := judge50
+		if p.mods.Active(difficulty.ScoreV2) {
+			dropRes = judgeMiss
+		}
+		p.judgeTailResult(best, dropRes, t, true)
 		return
 	}
 
@@ -581,14 +621,22 @@ func (p *ManiaPlayer) judgeTail(col int, t float64, wMax, w300, w200, w100, w50,
 	p.judgeTailResult(best, res, t, false)
 	if res != judgeMiss {
 		p.burstTimes[col] = t
+		p.lastHitTime = t
+		p.lastHitDelta = t - best.EndTime
+		p.hitEventSeq++
+		p.pendingHitErrors = append(p.pendingHitErrors, multimode.HitErrorEvent{Time: t, Delta: p.lastHitDelta})
 	}
 }
 
 func (p *ManiaPlayer) breakCombo(t float64) {
 	if p.combo > 0 {
+		if p.combo >= 20 && p.liveAudio {
+			multimode.PlayComboBreak()
+		}
 		p.comboBreakVal = p.combo
 		p.comboBreakTime = t
 	}
+	p.comboBroken = true
 	p.combo = 0
 }
 
@@ -675,8 +723,15 @@ func (p *ManiaPlayer) judgeTailResult(n *ManiaNote, res int, t float64, dropped 
 
 	if dropped {
 		p.breakCombo(t)
-		p.Count50++
-		p.scoreSum += 50
+		if scoreV2 {
+			p.CountMiss++
+			if !p.mods.Active(difficulty.NoFail) && !p.mods.Active(difficulty.Autoplay) {
+				p.hp -= 0.05
+			}
+		} else {
+			p.Count50++
+			p.scoreSum += 50
+		}
 		if !p.isAutoplay && (p.mods.Active(difficulty.SuddenDeath) || p.mods.Active(difficulty.Perfect)) {
 			p.failed = true
 		}
@@ -755,10 +810,7 @@ func (p *ManiaPlayer) addScoreV2(res int) {
 	}
 	modMult := 1.0
 	if p.mods.Active(difficulty.NoFail) {
-		modMult *= 0.8
-	}
-	if p.mods.Active(difficulty.SuddenDeath) || p.mods.Active(difficulty.Perfect) {
-		modMult *= 0.9
+		modMult *= 0.5
 	}
 	if p.mods.Active(difficulty.SpunOut) {
 		modMult *= 0.5
@@ -780,13 +832,7 @@ func (p *ManiaPlayer) addScoreV2(res int) {
 	}
 
 	p.baseScore += maniaHitValue[res] + maniaHitBonusValue[res]*math.Sqrt(p.bonus)
-
-	od := 0.0
-	if p.bMap != nil && p.bMap.Diff != nil {
-		od = p.bMap.Diff.GetOD()
-	}
-	base := 1e6 * (0.5 + (od+1)/50.0)
-	p.score = int64(math.Round(base * modMult * p.baseScore / (320.0 * float64(p.totalEvents))))
+	p.score = int64(math.Round(1e6 * modMult * p.baseScore / (640.0 * float64(p.totalEvents))))
 }
 
 func (p *ManiaPlayer) addScoreV1(res int) {
@@ -803,20 +849,10 @@ func (p *ManiaPlayer) addScoreV1(res int) {
 	if p.mods.Active(difficulty.HalfTime) {
 		modMult *= 0.5
 	}
-	modDiv := 1.0
-	if p.mods.Active(difficulty.Hidden) || p.mods.Active(difficulty.Flashlight) || p.mods.Active(difficulty.FadeIn) {
-		modDiv *= 1.06
-	}
-	if p.mods.Active(difficulty.HardRock) {
-		modDiv *= 1.08
-	}
-	if p.mods.Active(difficulty.DoubleTime) || p.mods.Active(difficulty.Nightcore) {
-		modDiv *= 1.10
-	}
 	if res == judgeMiss {
 		p.bonus = 0
 	} else {
-		p.bonus += maniaHitBonusAdd[res] - maniaHitPunish[res]/modDiv
+		p.bonus += maniaHitBonusAdd[res] - maniaHitPunish[res]
 		if p.bonus < 0 {
 			p.bonus = 0
 		} else if p.bonus > 100 {
@@ -858,7 +894,7 @@ func (p *ManiaPlayer) recompute() {
 		p.acc = 1.0
 	}
 
-	p.grade = multimode.GradeFromAccMods(p.acc, p.CountMiss, maniaSilverMods(p.mods), p.mods, multimode.ModeMania)
+	p.grade = multimode.GradeFromCounts(multimode.ModeMania, p.Count300, p.CountGeki, p.Count100, p.CountKatu, p.Count50, p.CountMiss, p.acc, maniaSilverMods(p.mods))
 
 	if p.hp <= 0 && !p.mods.Active(difficulty.NoFail) && !p.isAutoplay && !p.mods.Active(difficulty.Autoplay) {
 		p.failed = true
@@ -913,6 +949,13 @@ func (p *ManiaPlayer) GetHUDState() multimode.HUDState {
 		pp = multimode.CalculateManiaPP(p.stars, counts, p.mods)
 	}
 
+	var pending []multimode.HitErrorEvent
+	if len(p.pendingHitErrors) > 0 {
+		pending = make([]multimode.HitErrorEvent, len(p.pendingHitErrors))
+		copy(pending, p.pendingHitErrors)
+		p.pendingHitErrors = p.pendingHitErrors[:0]
+	}
+
 	return multimode.HUDState{
 		Mode:        multimode.ModeMania,
 		Score:       p.score,
@@ -931,16 +974,19 @@ func (p *ManiaPlayer) GetHUDState() multimode.HUDState {
 		CountGeki:   p.CountGeki,
 		CountKatu:   p.CountKatu,
 
-		PlayerName:   p.playerName,
-		ScoreTime:    p.scoreTime,
-		Mods:         p.mods,
-		Failed:       p.failed,
-		IsAutoplay:   p.isAutoplay,
-		LastHitTime:  p.lastHitTime,
-		LastHitDelta: p.lastHitDelta,
-		HitEventSeq:  p.hitEventSeq,
-		KeyLabels:    p.keyLabels,
-		KeyStates:    p.keyStates,
+		PlayerName:       p.playerName,
+		ScoreTime:        p.scoreTime,
+		Mods:             p.mods,
+		Failed:           p.failed,
+		IsAutoplay:       p.isAutoplay,
+		PerfectCombo:     !p.comboBroken && p.CountMiss == 0 && p.maxCombo > 0,
+		LastHitTime:      p.lastHitTime,
+		LastHitDelta:     p.lastHitDelta,
+		HitEventSeq:      p.hitEventSeq,
+		PendingHitErrors: pending,
+		KeyLabels:        p.keyLabels,
+		KeyStates:        p.keyStates,
+		KeyPressCounts:   p.keyPressCounts,
 	}
 }
 func (p *ManiaPlayer) IsFailed() bool {
@@ -965,6 +1011,11 @@ func (p *ManiaPlayer) Reset() {
 	for i := range p.keyStates {
 		p.keyStates[i] = false
 	}
+	for i := range p.keyPressCounts {
+		p.keyPressCounts[i] = 0
+	}
+	p.pendingHitErrors = p.pendingHitErrors[:0]
+	p.comboBroken = false
 	for i := range p.colFlashTime {
 		p.colFlashTime[i] = 0
 	}

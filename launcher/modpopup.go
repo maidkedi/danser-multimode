@@ -208,6 +208,9 @@ func (m *modPopup) drawManiaRows() {
 }
 
 func (m *modPopup) drawModSettings() {
+	if launcherConfig.CurrentGameMode != GameModeStandard {
+		return
+	}
 	m.settingsDrawn = false
 	m.tryDrawSpeedSettings()
 	m.tryDrawEasySettings()

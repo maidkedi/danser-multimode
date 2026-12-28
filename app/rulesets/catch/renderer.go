@@ -184,9 +184,9 @@ func (p *CatchPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 	p.drawCatcher(b, pfX, catcherY, scale, time, alpha)
 	p.drawPlateFruits(b, pfX, catcherY, scale, alpha)
 	p.drawParticles(b, pfX, catcherY, scale, alpha)
-	p.drawCombo(b, pfX, catcherY, scale, time, alpha)
 	p.drawObjects(b, pfX, pfY, catcherY, scale, time, alpha)
-	p.drawFlashlight(b, pfX, catcherY, height, scale, alpha)
+	p.drawCombo(b, pfX, catcherY, scale, time, alpha)
+	p.drawFlashlight(b, pfX, catcherY, width, height, scale, alpha)
 	p.drawPopups(b, pfX, catcherY, scale, time, alpha)
 }
 
@@ -211,7 +211,8 @@ func (p *CatchPlayer) drawObjects(b *batch.QuadBatch, pfX, pfY, catcherY, scale,
 		}
 
 		progress := 1.0 - (o.Time-time)/p.preempt
-		y := pfY + progress*(catcherY-pfY)
+		spawnY := pfY - fruitD*0.5
+		y := spawnY + progress*(catcherY-spawnY)
 		a := alpha
 
 		if time > o.Time {
@@ -401,12 +402,10 @@ func (p *CatchPlayer) drawCatcher(b *batch.QuadBatch, pfX, catcherY, scale, time
 	cx := pfX + p.catcherX*scale
 
 	baseCol := color2.NewRGBA(1, 1, 1, f32(alpha))
+	if p.hyperDash {
+		baseCol = hyperDashCatcherColor(alpha)
+	}
 	if p.drawCatcherFrame(b, cx, catcherY, cSize, time, baseCol) {
-		if p.hyperDash {
-			b.SetAdditive(true)
-			p.drawCatcherFrame(b, cx, catcherY, cSize, time, hyperDashCatcherColor(alpha*0.55))
-			b.SetAdditive(false)
-		}
 		return
 	}
 
@@ -549,10 +548,10 @@ func (p *CatchPlayer) drawPlateFruits(b *batch.QuadBatch, pfX, catcherY, scale, 
 	for i := range p.pile {
 		o := p.pile[i]
 		name := fruitTextures[paletteIndex(o.ColorIndex)]
-		d := fruitD * 0.50
+		d := fruitD
 		if o.Type == ObjDroplet {
 			name = "fruit-drop"
-			d = fruitD * 0.30
+			d = fruitD * 0.55
 		}
 		px := cx + o.CatchOffsetX*scale
 		// Rest the fruit cleanly ON TOP of the plate surface, stacking overlapping fruits upward.
@@ -580,18 +579,18 @@ func (p *CatchPlayer) drawParticles(b *batch.QuadBatch, pfX, catcherY, scale, al
 		y := catcherY - pt.y*scale
 
 		name := fruitTextures[paletteIndex(pt.colorIdx)]
-		d := fruitD * 0.50
+		d := fruitD
 		col := fruitColorAt(pt.colorIdx, a)
 		switch pt.fruitType {
 		case ObjDroplet:
 			name = "fruit-drop"
-			d = fruitD * 0.30
+			d = fruitD * 0.55
 		case ObjTinyDroplet:
 			name = "fruit-drop"
-			d = fruitD * 0.22
+			d = fruitD * 0.32
 		case ObjBanana:
 			name = "fruit-bananas"
-			d = fruitD * 0.65
+			d = fruitD * 0.85
 			col = bananaTintAt(pt.colorIdx, a)
 		}
 		drawFruitSkinRot(b, name, x, y, d, pt.rot, col, a, pt.hyperDash && showAura, 1.2*scale)
@@ -647,25 +646,25 @@ func (p *CatchPlayer) drawCombo(b *batch.QuadBatch, pfX, catcherY, scale, time, 
 }
 
 // drawFlashlight draws the osu!stable Flashlight mask: a dark vignette over the
-// playfield with a clear spotlight centred on the catcher's screen position
-// whose radius shrinks with combo (catchFlashlightRadius). Only the playfield
-// rect is covered, leaving the HUD untouched.
-func (p *CatchPlayer) drawFlashlight(b *batch.QuadBatch, pfX, catcherY, height, scale, alpha float64) {
+// full viewport with a clear spotlight centred on the catcher's screen position
+// whose radius shrinks with combo (catchFlashlightRadius).
+func (p *CatchPlayer) drawFlashlight(b *batch.QuadBatch, pfX, catcherY, width, height, scale, alpha float64) {
 	if !p.mods.Active(difficulty.Flashlight) {
 		return
 	}
 
 	radius := catchFlashlightRadius(p.combo) * scale
 	cx := pfX + p.catcherX*scale
-	pfW := pfRatioW * scale
 	falloff := math.Max(60.0*scale, radius*0.55)
 
-	cw := pfW / flGridCols
-	ch := height / flGridRows
-	for i := 0; i < flGridCols; i++ {
-		for j := 0; j < flGridRows; j++ {
-			gx := pfX + (float64(i)+0.5)*cw
-			gy := (float64(j)+0.5)*ch
+	cols := flGridCols * 2
+	rows := flGridRows
+	cw := width / float64(cols)
+	ch := height / float64(rows)
+	for i := 0; i < cols; i++ {
+		for j := 0; j < rows; j++ {
+			gx := (float64(i) + 0.5) * cw
+			gy := (float64(j) + 0.5) * ch
 			d := math.Hypot(gx-cx, gy-catcherY)
 			t := (d - radius) / falloff
 			if t <= 0 {
@@ -679,7 +678,7 @@ func (p *CatchPlayer) drawFlashlight(b *batch.QuadBatch, pfX, catcherY, height, 
 			if a <= 0 {
 				continue
 			}
-			multimode.DrawRect(b, pfX+float64(i)*cw, float64(j)*ch, cw+0.75, ch+0.75, color2.NewRGBA(0, 0, 0, f32(a)))
+			multimode.DrawRect(b, float64(i)*cw, float64(j)*ch, cw+0.75, ch+0.75, color2.NewRGBA(0, 0, 0, f32(a)))
 		}
 	}
 }

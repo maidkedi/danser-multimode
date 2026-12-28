@@ -30,7 +30,11 @@ func NewHitCounter(hitText string, value string, position vector.Vector2d) *HitC
 		value:  value,
 	}
 
-	aSprite.hit.SetScale(0.5)
+	scale := 0.5
+	if tex != nil && tex.Width > 0 && float64(tex.Width)*scale > 120 {
+		scale = 120.0 / float64(tex.Width)
+	}
+	aSprite.hit.SetScale(scale)
 
 	if skin.GetInfo().Version >= 2 {
 		aSprite.yOffset = -16 / 0.625

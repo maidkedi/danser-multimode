@@ -152,14 +152,13 @@ func (p *CatchPlayer) SetScoreTime(t time.Time) {
 }
 
 const (
-	pileLimit        = 24
-	popupLife        = 600.0
-	hpRegenPerMs     = 0.05
-	hpMissFruit      = 6.0
-	hpMissDroplet    = 3.0
-	hpMissTiny       = 0.2
-	hpCatchFruit     = 1.5
-	hpCatchDroplet   = 1.0
+	pileLimit      = 24
+	popupLife      = 600.0
+	hpMissFruit    = 6.0
+	hpMissDroplet  = 3.0
+	hpMissTiny     = 0.2
+	hpCatchFruit   = 1.5
+	hpCatchDroplet = 1.0
 
 	particleGravity  = 0.0012 // px/ms^2 pulling thrown/dropped plate fruits down (y up)
 	particleLife     = 820.0  // ms
@@ -296,27 +295,55 @@ func (p *CatchPlayer) decodeReplay(frames []*rplpa.ReplayData) {
 }
 
 // buildAutoplay synthesises the sample stream the autoplay catcher steers along:
-// every fruit/droplet/tiny droplet, plus bananas close enough in time to matter.
+// uses osu!stable walk (0.5 px/ms) / dash (1.0 px/ms) physics rather than slow
+// linear drift across breaks, and catches reachable bananas during showers.
 func (p *CatchPlayer) buildAutoplay() {
 	p.replay = p.replay[:0]
-	p.replay = append(p.replay, replaySample{time: 0, x: playfieldWidth / 2})
-	for _, o := range p.objects {
-		if o.Type == ObjBanana && !p.bananaWorthIt(o) {
-			continue
-		}
-		p.replay = append(p.replay, replaySample{time: o.Time, x: o.X, dashing: o.HyperDash})
-	}
-}
+	const walkSpeed = 0.5 // osu! px/ms
+	const dashSpeed = 1.0 // osu! px/ms
 
-// bananaWorthIt reports whether a banana is close enough in time to another
-// object that steering to it does not cost a fruit.
-func (p *CatchPlayer) bananaWorthIt(o *CatchObject) bool {
-	for _, other := range p.objects {
-		if other != o && other.Type != ObjBanana && math.Abs(other.Time-o.Time) < 200 {
-			return true
+	curX := playfieldWidth / 2
+	curT := 0.0
+	p.replay = append(p.replay, replaySample{time: 0, x: curX})
+
+	for idx, o := range p.objects {
+		if o.Type == ObjBanana {
+			// Check reachability from curX and ensure we can still reach the next non-banana object.
+			dt := o.Time - curT
+			if dt <= 0 || math.Abs(o.X-curX) > dt*dashSpeed {
+				continue
+			}
+			canReturn := true
+			for j := idx + 1; j < len(p.objects); j++ {
+				if p.objects[j].Type != ObjBanana {
+					rem := p.objects[j].Time - o.Time
+					if rem > 0 && math.Abs(p.objects[j].X-o.X) > rem*dashSpeed+p.halfCatchWidth {
+						canReturn = false
+					}
+					break
+				}
+			}
+			if !canReturn {
+				continue
+			}
 		}
+
+		dist := math.Abs(o.X - curX)
+		dt := o.Time - curT
+		needDash := o.HyperDash || (dt > 0 && dist > dt*walkSpeed)
+		speed := walkSpeed
+		if needDash {
+			speed = dashSpeed
+		}
+		moveDur := dist / speed
+		// Hold current position until it's time to move, then move at walk/dash speed.
+		if dt > moveDur+16.0 {
+			p.replay = append(p.replay, replaySample{time: o.Time - moveDur, x: curX, dashing: needDash})
+		}
+		p.replay = append(p.replay, replaySample{time: o.Time, x: o.X, dashing: needDash})
+		curX = o.X
+		curT = o.Time
 	}
-	return false
 }
 
 // catcherXAt is the interpolated catcher X at `time`, held constant outside the
@@ -479,7 +506,7 @@ func (p *CatchPlayer) judgeUpTo(time float64) {
 			o.CatchTime = o.Time
 			o.CatchOffsetX = clamp(o.X-cx, -p.halfCatchWidth*0.85, p.halfCatchWidth*0.85)
 			if p.liveAudio {
-				multimode.PlayCatchHit(p.bMap, o.Time, o.Type == ObjDroplet || o.Type == ObjTinyDroplet, int64(o.Index), o.X/playfieldWidth)
+				multimode.PlayCatchHit(p.bMap, o.Time, o.HitSound, o.Type == ObjDroplet || o.Type == ObjTinyDroplet, int64(o.Index), o.X/playfieldWidth)
 			}
 		}
 
@@ -504,7 +531,6 @@ func (p *CatchPlayer) judgeUpTo(time float64) {
 			if caught {
 				p.countGeki++
 				p.score += 1100
-				p.pushPopup(o, "Bonk!", bananaColor)
 			}
 			// Banana shower end: the last banana of this spinner explodes.
 			if p.nextIdx+1 >= len(p.objects) || p.objects[p.nextIdx+1].Type != ObjBanana {
@@ -542,8 +568,10 @@ func (p *CatchPlayer) judgeFruit(o *CatchObject, cx float64, caught bool) {
 			p.dropPile(o.Time, cx, true)
 		}
 		p.pushPile(o)
-		p.pushPopup(o, "Great", fruitColor)
 		return
+	}
+	if p.combo >= 20 && p.liveAudio {
+		multimode.PlayComboBreak()
 	}
 	p.countMiss++
 	p.combo = 0
@@ -568,8 +596,10 @@ func (p *CatchPlayer) judgeDroplet(o *CatchObject, cx float64, caught bool) {
 		p.pushBeam(o.X, o.ColorIndex, p.combo, p.kiaiActive(o.Time), o.Time)
 		p.hyperDash = o.HyperDash
 		p.pushPile(o)
-		p.pushPopup(o, "Great", dropletColor)
 		return
+	}
+	if p.combo >= 20 && p.liveAudio {
+		multimode.PlayComboBreak()
 	}
 	p.countMiss++
 	p.combo = 0
@@ -789,7 +819,21 @@ func (p *CatchPlayer) refreshAccuracy() {
 }
 
 func (p *CatchPlayer) updateHP(dt float64) {
-	p.hp = clamp(p.hp+dt*hpRegenPerMs, 0, 100)
+	// Passive osu!stable HP drain during active gameplay (no artificial regen).
+	if !p.isAutoplay && p.nextIdx > 0 && p.nextIdx < len(p.objects) && dt > 0 {
+		hpRate := 5.0
+		if p.bMap != nil && p.bMap.Diff != nil {
+			hpRate = p.bMap.Diff.GetHP()
+			if p.mods.Active(difficulty.HardRock) {
+				hpRate = math.Min(10.0, hpRate*1.4)
+			} else if p.mods.Active(difficulty.Easy) {
+				hpRate *= 0.5
+			}
+		}
+		// Gentle passive drain (~0.2..1.5 HP/sec depending on HP Drain Rate).
+		drainPerSec := 0.15 + hpRate*0.13
+		p.drain(drainPerSec * (dt / 1000.0))
+	}
 
 	alive := p.popups[:0]
 	for _, pop := range p.popups {
@@ -860,7 +904,8 @@ func (p *CatchPlayer) GetHUDState() multimode.HUDState {
 		PP:         pp,
 		SSPP:       p.ssPP,
 		Stars:      p.stars,
-		Grade:      multimode.GradeFromAccMods(p.acc, p.countMiss, catchSilverMods(p.mods), p.mods, multimode.ModeCatch),
+		Grade:        multimode.GradeFromCounts(multimode.ModeCatch, p.count300, p.countGeki, p.count100, p.countKatu, p.count50, p.countMiss, p.acc, catchSilverMods(p.mods)),
+		PerfectCombo: p.countMiss == 0 && p.countKatu == 0 && p.maxCombo > 0,
 		Count300:   p.count300,
 		Count100:   p.count100,
 		Count50:    p.count50,

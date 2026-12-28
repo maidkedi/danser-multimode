@@ -161,8 +161,14 @@ func newModePlayer(activeMode int64, beatMap *beatmap.BeatMap) multimode.ModePla
 	var scoreTime time.Time
 
 	if settings.REPLAY != "" {
-		if data, err := os.ReadFile(settings.REPLAY); err == nil {
-			if rp, err := rplpa.ParseReplay(data); err == nil {
+		data, err := os.ReadFile(settings.REPLAY)
+		if err != nil {
+			log.Printf("Failed to read replay %q (falling back to Autoplay): %v", settings.REPLAY, err)
+		} else {
+			rp, err := rplpa.ParseReplay(data)
+			if err != nil {
+				log.Printf("Failed to parse replay %q (falling back to Autoplay): %v", settings.REPLAY, err)
+			} else {
 				frames = rp.ReplayData
 				playerName = rp.Username
 				scoreTime = rp.Timestamp
@@ -812,6 +818,17 @@ func (player *Player) updateMain(delta float64) {
 
 		if player.modePlayer != nil {
 			player.modePlayer.Update(player.progressMsF)
+
+			if !player.failing && player.modePlayer.IsFailed() {
+				if !settings.RECORD {
+					audio.PlayFailSound()
+				}
+				log.Println("Player failed!")
+				player.frequencyGlider.AddEvent(player.realTime, player.realTime+2400, 0.0)
+				player.objectsAlphaFail.AddEvent(player.realTime, player.realTime+2400, 0.0)
+				player.failing = true
+				player.failAt = player.realTime + 2400
+			}
 		} else {
 			player.objectContainer.Update(player.progressMsF)
 		}

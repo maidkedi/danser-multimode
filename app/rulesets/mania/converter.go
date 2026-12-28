@@ -102,6 +102,12 @@ func KeyCount(bMap *beatmap.BeatMap, mods difficulty.Modifier) int {
 
 // ConvertBeatmap converts a beatmap into mania notes and a scroll velocity table.
 func ConvertBeatmap(bMap *beatmap.BeatMap, mods difficulty.Modifier) (notes []*ManiaNote, keyCount int, scrollTable []ScrollSegment) {
+	return ConvertBeatmapWithSeed(bMap, mods, 0)
+}
+
+// ConvertBeatmapWithSeed converts a beatmap into mania notes using an optional
+// osu!stable Random mod seed (extracted from the -12345 .osr replay frame).
+func ConvertBeatmapWithSeed(bMap *beatmap.BeatMap, mods difficulty.Modifier, randomSeed int64) (notes []*ManiaNote, keyCount int, scrollTable []ScrollSegment) {
 	keyCount = KeyCount(bMap, mods)
 	if keyCount < 1 {
 		keyCount = 4
@@ -109,7 +115,7 @@ func ConvertBeatmap(bMap *beatmap.BeatMap, mods difficulty.Modifier) (notes []*M
 
 	var randomPerm []int
 	if mods.Active(difficulty.Random) {
-		randomPerm = RandomColumns(keyCount)
+		randomPerm = RandomColumnsWithSeed(keyCount, randomSeed)
 	}
 
 	var rawNotes []*ManiaNote
@@ -216,15 +222,22 @@ func convertObject(o objects.IHitObject, keyCount int) *ManiaNote {
 }
 
 // RandomColumns returns a deterministic, bijective column permutation for the
-// Random mod. The shuffle is seeded from the key count so it is stable across
-// runs and replays of the same chart (osu!stable applies an equivalent seeded
-// permutation; replay key bits already map to on-screen columns).
+// Random mod using a default keyCount-derived seed.
 func RandomColumns(keyCount int) []int {
+	return RandomColumnsWithSeed(keyCount, 0)
+}
+
+// RandomColumnsWithSeed returns a bijective column permutation seeded by the
+// osu!stable replay seed (-12345 frame) when non-zero, or keyCount otherwise.
+func RandomColumnsWithSeed(keyCount int, seed int64) []int {
 	perm := make([]int, keyCount)
 	for i := range perm {
 		perm[i] = i
 	}
-	rng := rand.New(rand.NewSource(int64(keyCount)*7919 + 0x5DEECE66D))
+	if seed == 0 {
+		seed = int64(keyCount)*7919 + 0x5DEECE66D
+	}
+	rng := rand.New(rand.NewSource(seed))
 	for i := keyCount - 1; i > 0; i-- {
 		j := rng.Intn(i + 1)
 		perm[i], perm[j] = perm[j], perm[i]

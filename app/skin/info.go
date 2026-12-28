@@ -281,7 +281,8 @@ func tokenize(line, delimiter string) []string {
 func ParseFloat(text, errType string) float64 {
 	value, err := strconv.ParseFloat(text, 64)
 	if err != nil {
-		panic(fmt.Sprintf("error while parsing %s: %s", errType, text))
+		log.Println(fmt.Sprintf("SkinManager: Unable to parse %s: %s. Using default value 0", errType, text))
+		return 0
 	}
 
 	return value

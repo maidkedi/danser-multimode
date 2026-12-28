@@ -757,6 +757,10 @@ func (l *launcher) drawMain() {
 
 		if imgui.BeginCombo("##mode", launcherConfig.CurrentMode.String()) {
 			for _, m := range modes {
+				// Non-standard game modes support Replay and Autoplay (Play/CursorDance/Knockout are osu!standard only).
+				if launcherConfig.CurrentGameMode != GameModeStandard && (m == Play || m == CursorDance || m == Knockout) {
+					continue
+				}
 				if imgui.SelectableBoolV(m.String(), launcherConfig.CurrentMode == m, 0, vzero()) {
 					if m == Play {
 						launcherConfig.CurrentPMode = Watch
@@ -792,7 +796,25 @@ func (l *launcher) drawMain() {
 		if imgui.BeginCombo("##gamemode", launcherConfig.CurrentGameMode.String()) {
 			for _, m := range gameModes {
 				if imgui.SelectableBoolV(m.String(), launcherConfig.CurrentGameMode == m, 0, vzero()) {
+					prevMode := launcherConfig.CurrentGameMode
 					launcherConfig.CurrentGameMode = m
+
+					if prevMode != m {
+						// Clear incompatible mode-specific mods (Key1..9, FadeIn, Random, Mirror, etc.).
+						if m != GameModeMania {
+							maniaOnlyMods := difficulty.Key1 | difficulty.Key2 | difficulty.Key3 | difficulty.Key4 | difficulty.Key5 | difficulty.Key6 | difficulty.Key7 | difficulty.Key8 | difficulty.Key9 | difficulty.KeyCoop | difficulty.FadeIn | difficulty.Random | difficulty.Mirror | difficulty.LastMod
+							l.bld.diff.SetMods(l.bld.diff.Mods &^ maniaOnlyMods)
+						}
+						// Switch away from osu!standard-only launch modes.
+						if m != GameModeStandard && (launcherConfig.CurrentMode == Play || launcherConfig.CurrentMode == CursorDance || launcherConfig.CurrentMode == Knockout) {
+							launcherConfig.CurrentMode = DanserReplay
+						}
+						// Clear currentMap if it cannot be played in the newly selected mode.
+						if l.bld.currentMap != nil && l.bld.currentMap.Mode != int64(m) && !(m != GameModeStandard && l.bld.currentMap.Mode == 0) {
+							l.bld.currentMap = nil
+						}
+					}
+
 					saveLauncherConfig()
 
 					if l.selectWindow != nil {

@@ -548,8 +548,8 @@ func TestManiaScoreV2Perfect(t *testing.T) {
 		t.Fatalf("expected 2 GEKI 0 Miss under SV2, got geki=%d miss=%d", hud.CountGeki, hud.CountMiss)
 	}
 	// Perfect run: bonus stays 100, each note contributes 320 + 32*sqrt(100) = 640.
-	// score = round(1e6*(0.5+(8+1)/50) * 2*640 / (320*2)) = 1360000.
-	want := int64(1360000)
+	// score = round(1e6 * 2*640 / (640*2)) = 1000000.
+	want := int64(1000000)
 	if p.score != want {
 		t.Fatalf("expected ScoreV2 perfect score %d, got %d", want, p.score)
 	}
@@ -696,14 +696,14 @@ func TestManiaHoldTicksFrameStepIndependent(t *testing.T) {
 		t.Fatalf("expected ScoreV1 autoplay combo 21, got %d", auto1ms.Combo)
 	}
 
-	// Case 4: ScoreV2 judges head and tail separately (combo 22, 2 MAX judgements).
+	// Case 4: ScoreV2 judges head and tail separately with no 100ms body combo ticks (combo 2, 2 MAX judgements).
 	sv2 := NewManiaPlayer(makeFullHoldMap(), fullReplay, "SV2Hold", difficulty.ScoreV2)
 	for tms := 0; tms <= 3500; tms += 10 {
 		sv2.Update(float64(tms))
 	}
 	sv2Hud := sv2.GetHUDState()
-	if sv2Hud.Combo != 22 || sv2Hud.CountGeki != 2 {
-		t.Fatalf("expected ScoreV2 full hold combo 22 and 2 MAX judgements, got combo=%d geki=%d", sv2Hud.Combo, sv2Hud.CountGeki)
+	if sv2Hud.Combo != 2 || sv2Hud.CountGeki != 2 {
+		t.Fatalf("expected ScoreV2 full hold combo 2 and 2 MAX judgements, got combo=%d geki=%d", sv2Hud.Combo, sv2Hud.CountGeki)
 	}
 }
 

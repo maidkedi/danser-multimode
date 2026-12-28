@@ -645,12 +645,13 @@ func (p *ManiaPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 			lightAnchorY = height - lightAnchorY
 		}
 
+		clockRate := multimode.ClockRate(p.mods)
 		for c := 0; c < p.keyCount; c++ {
 			lightFade := 0.0
 			if p.keyStates[c] {
 				lightFade = 1.0
 			} else if c < len(p.colReleaseTime) {
-				if releaseAge := time - p.colReleaseTime[c]; releaseAge >= 0 && releaseAge < 250.0 {
+				if releaseAge := (time - p.colReleaseTime[c]) / clockRate; releaseAge >= 0 && releaseAge < 250.0 {
 					lightFade = 1.0 - releaseAge/250.0
 				}
 			}
@@ -673,7 +674,7 @@ func (p *ManiaPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 			if hasStageLightFrames {
 				frameIdx := 0
 				if len(stageLightFrames) > 1 && c < len(p.colFlashTime) {
-					pressAge := math.Max(0, time-p.colFlashTime[c])
+					pressAge := math.Max(0, (time-p.colFlashTime[c])/clockRate)
 					frameIdx = int(pressAge*float64(lightFPS)/1000.0) % len(stageLightFrames)
 				}
 				rg := stageLightFrames[frameIdx]
@@ -718,26 +719,24 @@ func (p *ManiaPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 			if p.keyStates[c] {
 				fallbackD := "mania-key" + kind + "D"
 				texD := pickTexCol(keyTexD, c, fallbackD)
-				if drawManiaKey(b, texD, fallbackD, x+cw/2, height, cw, time, upscroll, white) {
-					continue
+				if !drawManiaKey(b, texD, fallbackD, x+cw/2, height, cw, time, upscroll, white) {
+					col := maniaColumnColorStyled(c, p.keyCount, splitLeft, specialStyle)
+					multimode.DrawRect(b, x, recRectY, cw, cw, color2.NewRGBA(float32(col[0]), float32(col[1]), float32(col[2]), float32(0.92*alpha)))
 				}
-				col := maniaColumnColorStyled(c, p.keyCount, splitLeft, specialStyle)
-				multimode.DrawRect(b, x, recRectY, cw, cw, color2.NewRGBA(float32(col[0]), float32(col[1]), float32(col[2]), float32(0.92*alpha)))
-				continue
+			} else {
+				fallback := "mania-key" + kind
+				tex := pickTexCol(keyTex, c, fallback)
+				if !drawManiaKey(b, tex, fallback, x+cw/2, height, cw, time, upscroll, white) {
+					multimode.DrawRect(b, x, recRectY, cw, cw, color2.NewRGBA(0.14, 0.14, 0.18, float32(0.92*alpha)))
+					col := maniaColumnColorStyled(c, p.keyCount, splitLeft, specialStyle)
+					accentH := math.Max(2.0, cw*0.08)
+					accentY := recRectY
+					if upscroll {
+						accentY = recRectY + cw - accentH
+					}
+					multimode.DrawRect(b, x, accentY, cw, accentH, color2.NewRGBA(float32(col[0]), float32(col[1]), float32(col[2]), float32(0.85*alpha)))
+				}
 			}
-			fallback := "mania-key" + kind
-			tex := pickTexCol(keyTex, c, fallback)
-			if drawManiaKey(b, tex, fallback, x+cw/2, height, cw, time, upscroll, white) {
-				continue
-			}
-			multimode.DrawRect(b, x, recRectY, cw, cw, color2.NewRGBA(0.14, 0.14, 0.18, float32(0.92*alpha)))
-			col := maniaColumnColorStyled(c, p.keyCount, splitLeft, specialStyle)
-			accentH := math.Max(2.0, cw*0.08)
-			accentY := recRectY
-			if upscroll {
-				accentY = recRectY + cw - accentH
-			}
-			multimode.DrawRect(b, x, accentY, cw, accentH, color2.NewRGBA(float32(col[0]), float32(col[1]), float32(col[2]), float32(0.85*alpha)))
 
 			if showKeyOverlay && c < len(p.keyLabels) {
 				multimode.DrawTextCentered(b, p.keyLabels[c], x+cw/2, receptorY+sign*cw*0.9, math.Min(18.0, cw*0.34),
@@ -746,19 +745,22 @@ func (p *ManiaPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 		}
 	}
 
+	drawCovers := func() {
+		if hd || fi || fl {
+			for i := range spanX {
+				drawManiaCovers(b, spanX[i], spanW[i], height, float64(p.combo), upscroll, hd, fi, fl, alpha)
+			}
+		}
+	}
+
 	if keysUnderNotes {
 		drawKeys()
 		p.drawNotes(b, colX, colW, height, hitPos, nowScroll, scrollWindowMs, scrollDistance, sign, alpha, noteAlpha, time, noteScaleWidthOverride, bodyStyle, splitLeft, specialStyle, upscroll, noteTex, headTex, holdTex, tailTex)
+		drawCovers()
 	} else {
 		p.drawNotes(b, colX, colW, height, hitPos, nowScroll, scrollWindowMs, scrollDistance, sign, alpha, noteAlpha, time, noteScaleWidthOverride, bodyStyle, splitLeft, specialStyle, upscroll, noteTex, headTex, holdTex, tailTex)
+		drawCovers()
 		drawKeys()
-	}
-
-	// 7b. HD / FadeIn / Flashlight covers over the mania stage columns only
-	if hd || fi || fl {
-		for i := range spanX {
-			drawManiaCovers(b, spanX[i], spanW[i], height, float64(p.combo), upscroll, hd, fi, fl, alpha)
-		}
 	}
 
 	// 8. StageBottom
@@ -774,6 +776,7 @@ func (p *ManiaPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 	}
 
 	// 9. LightingN (non-miss hits only) & LightingL (while holding LN)
+	clockRate := multimode.ClockRate(p.mods)
 	lightNFrames := skin.GetFrames(lightingNTex, true)
 	if len(lightNFrames) > 0 && !isPlaceholderTex(lightNFrames[0]) {
 		frameTime := math.Max(1000.0/60.0, 170.0/float64(len(lightNFrames)))
@@ -782,7 +785,7 @@ func (p *ManiaPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 			if c >= len(p.burstTimes) {
 				break
 			}
-			age := time - p.burstTimes[c]
+			age := (time - p.burstTimes[c]) / clockRate
 			if age < 0 || age >= dur {
 				continue
 			}
@@ -1195,7 +1198,11 @@ func (p *ManiaPlayer) drawNotes(b *batch.QuadBatch, colX, colW []float64, height
 				}
 				multimode.DrawSkinTextureFlipped(b, rg, x, ny, cw, nh, false, upscroll, white)
 			} else if rg == nil {
-				multimode.DrawRect(b, x, y-maniaNoteHeight/2, cw, maniaNoteHeight, c)
+				ny := y - maniaNoteHeight
+				if upscroll {
+					ny = y
+				}
+				multimode.DrawRect(b, x, ny, cw, maniaNoteHeight, c)
 			}
 			continue
 		}
@@ -1457,9 +1464,10 @@ func (p *ManiaPlayer) drawOverlay(b *batch.QuadBatch, stageX, stageW, s768, alph
 		}
 	}
 
+	clockRate := multimode.ClockRate(p.mods)
 	if p.combo > 0 {
 		scaleY := 1.0
-		if age := time - p.comboPopTime; age >= 0 && age < 300.0 {
+		if age := (time - p.comboPopTime) / clockRate; age >= 0 && age < 300.0 {
 			scaleY = 1.4 - 0.4*(age/300.0)
 		}
 		comboCol := color2.NewRGBA(1, 1, 1, float32(alpha))
@@ -1468,7 +1476,7 @@ func (p *ManiaPlayer) drawOverlay(b *batch.QuadBatch, stageX, stageW, s768, alph
 		}
 		drawCombo(p.combo, scaleY, comboCol)
 	} else if p.comboBreakVal > 0 && breakComboCol.A > 0.001 {
-		if age := time - p.comboBreakTime; age >= 0 && age < 200.0 {
+		if age := (time - p.comboBreakTime) / clockRate; age >= 0 && age < 200.0 {
 			fade := 1.0 - age/200.0
 			col := color2.NewRGBA(breakComboCol.R, breakComboCol.G, breakComboCol.B, breakComboCol.A*float32(fade*alpha))
 			drawCombo(p.comboBreakVal, 1.0, col)
@@ -1476,7 +1484,7 @@ func (p *ManiaPlayer) drawOverlay(b *batch.QuadBatch, stageX, stageW, s768, alph
 	}
 
 	if p.lastJudgeText != "" {
-		age := time - p.lastJudgeTime
+		age := (time - p.lastJudgeTime) / clockRate
 		if age >= 0 && age < 220.0 {
 			fade := 1.0
 			jScale := 1.0

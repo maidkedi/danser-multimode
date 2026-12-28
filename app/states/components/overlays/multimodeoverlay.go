@@ -150,19 +150,30 @@ func (o *MultiModeOverlay) Update(time float64) {
 
 	hud := o.modePlayer.GetHUDState()
 
-	// Rising-edge key press counts for the osu!stable KeyOverlay.
-	for len(o.keyCounts) < len(hud.KeyStates) {
-		o.keyCounts = append(o.keyCounts, 0)
-	}
-	for len(o.lastKeyStates) < len(hud.KeyStates) {
-		o.lastKeyStates = append(o.lastKeyStates, false)
-	}
-	for i := range hud.KeyStates {
-		if hud.KeyStates[i] && !o.lastKeyStates[i] {
-			o.keyCounts[i]++
+	// Key press counts for osu!stable KeyOverlay: prefer exact ruleset counters
+	// when provided (avoids dropping sub-frame taps or stalling on fast streams).
+	if len(hud.KeyPressCounts) > 0 {
+		for len(o.keyCounts) < len(hud.KeyPressCounts) {
+			o.keyCounts = append(o.keyCounts, 0)
 		}
+		for i, c := range hud.KeyPressCounts {
+			o.keyCounts[i] = c
+		}
+		o.lastKeyStates = append(o.lastKeyStates[:0], hud.KeyStates...)
+	} else {
+		for len(o.keyCounts) < len(hud.KeyStates) {
+			o.keyCounts = append(o.keyCounts, 0)
+		}
+		for len(o.lastKeyStates) < len(hud.KeyStates) {
+			o.lastKeyStates = append(o.lastKeyStates, false)
+		}
+		for i := range hud.KeyStates {
+			if hud.KeyStates[i] && !o.lastKeyStates[i] {
+				o.keyCounts[i]++
+			}
+		}
+		o.lastKeyStates = append(o.lastKeyStates[:0], hud.KeyStates...)
 	}
-	o.lastKeyStates = append(o.lastKeyStates[:0], hud.KeyStates...)
 
 	if hud.Mode != multimode.ModeMania {
 		o.hpBar.SetHp(hud.HP)
@@ -189,7 +200,12 @@ func (o *MultiModeOverlay) Update(time float64) {
 
 	o.lastCombo = hud.Combo
 
-	if hud.HitEventSeq > o.lastHitSeq {
+	if len(hud.PendingHitErrors) > 0 {
+		for _, ev := range hud.PendingHitErrors {
+			o.hitErrorMeter.Add(ev.Time, ev.Delta, false)
+		}
+		o.lastHitSeq = hud.HitEventSeq
+	} else if hud.HitEventSeq > o.lastHitSeq {
 		o.hitErrorMeter.Add(hud.LastHitTime, hud.LastHitDelta, false)
 		o.lastHitSeq = hud.HitEventSeq
 	}
@@ -467,6 +483,9 @@ func (o *MultiModeOverlay) DrawHUD(batch *batch.QuadBatch, colors []color2.Color
 					baseName := strings.Split(s, ":")[0]
 					if !settings.Gameplay.Mods.ShowLazerMod && baseName == "Lazer" {
 						continue
+					}
+					if hud.Mode == multimode.ModeMania && baseName == "LastMod" {
+						baseName = "Mirror"
 					}
 					texName := "selection-mod-" + strings.ToLower(baseName)
 					if tw, th, ok := multimode.GetSkinTextureSize(texName); ok {

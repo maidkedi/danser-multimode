@@ -95,7 +95,6 @@ func (p *TaikoPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 	receptorX := barSplit + trackH*0.48
 	baseRadius := trackH * 0.285
 
-	curScroll := scrollPosAt(p.scrollTimeline, time)
 	scrollScale := speedMult * (height / 480.0)
 
 	if showPippidon {
@@ -105,9 +104,9 @@ func (p *TaikoPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 	drawKiaiGlow(b, width, barSplit, trackY, trackH, time, alpha, kiaiFlash, p)
 	drawReceptor(b, receptorX, trackY, baseRadius, p, time, alpha)
 	if showBarlines {
-		drawBarlines(b, p, curScroll, scrollScale, barSplit, trackY, trackH, width, receptorX, alpha)
+		drawBarlines(b, p, time, scrollScale, barSplit, trackY, trackH, width, receptorX, alpha)
 	}
-	drawNotes(b, p, time, curScroll, scrollScale, barSplit, receptorX, trackY, baseRadius, width, alpha)
+	drawNotes(b, p, time, scrollScale, barSplit, receptorX, trackY, baseRadius, width, alpha)
 	drawDrum(b, barSplit, drumX, trackY, trackH, baseRadius, p, time, alpha)
 	if showDrumCombo {
 		drawCombo(b, drumX, trackY, trackH, time, alpha, p)
@@ -115,7 +114,7 @@ func (p *TaikoPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 	if showHitArcs {
 		drawFlyingNotes(b, p, receptorX, trackY, baseRadius, width, height, time, alpha)
 	}
-	drawFL(b, width, trackY, trackH, receptorX, alpha, p.combo, p.mods)
+	drawFL(b, width, height, receptorX, alpha, p.combo, p.mods)
 	drawActiveSwells(b, p, time, width, height, alpha)
 	drawPopups(b, p, time, receptorX, trackY, trackH, alpha)
 }
@@ -202,7 +201,8 @@ func drawCombo(b *batch.QuadBatch, drumX, trackY, trackH, time, alpha float64, p
 
 	text := strconv.FormatInt(p.combo, 10)
 	size := trackH * 0.26
-	if age := time - p.lastHitTime; age >= 0 && age < 90.0 {
+	clockRate := multimode.ClockRate(p.mods)
+	if age := (time - p.lastHitTime) / clockRate; age >= 0 && age < 90.0 {
 		size *= 1.0 + 0.14*(1.0-age/90.0)
 	}
 
@@ -259,10 +259,15 @@ func drawDrum(b *batch.QuadBatch, barSplit, drumX, trackY, trackH, radius float6
 		multimode.DrawLine(b, 0, trackY+trackH/2, barSplit, trackY+trackH/2, 2, shade(colBorder, alpha))
 	}
 
-	lDon := time-p.leftDonTime >= 0 && time-p.leftDonTime <= hitBurstTime
-	rDon := time-p.rightDonTime >= 0 && time-p.rightDonTime <= hitBurstTime
-	lKat := time-p.leftKatTime >= 0 && time-p.leftKatTime <= hitBurstTime
-	rKat := time-p.rightKatTime >= 0 && time-p.rightKatTime <= hitBurstTime
+	clockRate := multimode.ClockRate(p.mods)
+	lDonAge := (time - p.leftDonTime) / clockRate
+	rDonAge := (time - p.rightDonTime) / clockRate
+	lKatAge := (time - p.leftKatTime) / clockRate
+	rKatAge := (time - p.rightKatTime) / clockRate
+	lDon := lDonAge >= 0 && lDonAge <= hitBurstTime
+	rDon := rDonAge >= 0 && rDonAge <= hitBurstTime
+	lKat := lKatAge >= 0 && lKatAge <= hitBurstTime
+	rKat := rKatAge >= 0 && rKatAge <= hitBurstTime
 
 	if hasBarLeft {
 		// In osu!stable, taiko-drum-outer is the RIGHT rim half (flipX=true for
@@ -271,19 +276,19 @@ func drawDrum(b *batch.QuadBatch, barSplit, drumX, trackY, trackH, radius float6
 		// flush against the vertical center seam (drumX) so custom aspect ratios
 		// never leave a seam gap.
 		if lKat {
-			a := alpha * (1.0 - (time-p.leftKatTime)/hitBurstTime)
+			a := alpha * (1.0 - lKatAge/hitBurstTime)
 			drawDrumHalf(b, "taiko-drum-outer", drumX, top, trackH, true, true, shade(colWhite, a))
 		}
 		if rKat {
-			a := alpha * (1.0 - (time-p.rightKatTime)/hitBurstTime)
+			a := alpha * (1.0 - rKatAge/hitBurstTime)
 			drawDrumHalf(b, "taiko-drum-outer", drumX, top, trackH, false, false, shade(colWhite, a))
 		}
 		if lDon {
-			a := alpha * (1.0 - (time-p.leftDonTime)/hitBurstTime)
+			a := alpha * (1.0 - lDonAge/hitBurstTime)
 			drawDrumHalf(b, "taiko-drum-inner", drumX, top, trackH, true, false, shade(colWhite, a))
 		}
 		if rDon {
-			a := alpha * (1.0 - (time-p.rightDonTime)/hitBurstTime)
+			a := alpha * (1.0 - rDonAge/hitBurstTime)
 			drawDrumHalf(b, "taiko-drum-inner", drumX, top, trackH, false, true, shade(colWhite, a))
 		}
 		return
@@ -338,8 +343,9 @@ func drawReceptor(b *batch.QuadBatch, receptorX, trackY, radius float64, p *Taik
 		multimode.DrawRing(b, receptorX, trackY, radius*1.12, 3.0, shade(colWhite, alpha*0.75))
 	}
 
+	clockRate := multimode.ClockRate(p.mods)
 	lastHit := maxTime(p.leftDonTime, p.rightDonTime, p.leftKatTime, p.rightKatTime)
-	age := time - lastHit
+	age := (time - lastHit) / clockRate
 	if age < 0 || age > hitBurstTime {
 		return
 	}
@@ -348,8 +354,8 @@ func drawReceptor(b *batch.QuadBatch, receptorX, trackY, radius float64, p *Taik
 	defer b.SetAdditive(false)
 
 	t := age / hitBurstTime
-	katHit := (time-p.leftKatTime >= 0 && time-p.leftKatTime <= hitBurstTime) ||
-		(time-p.rightKatTime >= 0 && time-p.rightKatTime <= hitBurstTime)
+	katHit := ((time-p.leftKatTime)/clockRate >= 0 && (time-p.leftKatTime)/clockRate <= hitBurstTime) ||
+		((time-p.rightKatTime)/clockRate >= 0 && (time-p.rightKatTime)/clockRate <= hitBurstTime)
 	burstBase := colDonFlash
 	if katHit {
 		burstBase = colKatFlash
@@ -381,9 +387,9 @@ func maxTime(times ...float64) float64 {
 	return best
 }
 
-// drawBarlines renders barlines right-to-left using the shared dynamic SV+BPM
-// scroll timeline so barlines stay 100% locked to beats across SV/BPM changes.
-func drawBarlines(b *batch.QuadBatch, p *TaikoPlayer, curScroll, scrollScale, barSplit, trackY, trackH, width, receptorX, alpha float64) {
+// drawBarlines renders barlines right-to-left using each barline's constant
+// osu!stable Taiko scroll velocity (from its own timestamp).
+func drawBarlines(b *batch.QuadBatch, p *TaikoPlayer, time, scrollScale, barSplit, trackY, trackH, width, receptorX, alpha float64) {
 	inset := trackH * 0.04
 	top := trackY - trackH/2 + inset
 	bot := trackY + trackH/2 - inset
@@ -392,7 +398,7 @@ func drawBarlines(b *batch.QuadBatch, p *TaikoPlayer, curScroll, scrollScale, ba
 
 	for i := len(p.barlines) - 1; i >= 0; i-- {
 		bl := p.barlines[i]
-		x := receptorX + (bl.ScrollPos-curScroll)*scrollScale
+		x := receptorX + (bl.Time-time)*bl.ScrollSpeed*scrollScale
 		if x < barSplit || x > width {
 			continue
 		}
@@ -435,10 +441,11 @@ func hdFade(x, receptorX, width float64, hd bool) float64 {
 }
 
 // drawNotes renders unjudged conveyor notes back-to-front (latest first) using
-// the dynamic SV+BPM scroll timeline. Active swells render above the conveyor
-// in drawActiveSwells.
-func drawNotes(b *batch.QuadBatch, p *TaikoPlayer, time, curScroll, scrollScale, barSplit, receptorX, trackY, radius, width, alpha float64) {
+// each note's constant osu!stable Taiko scroll velocity so fast SV notes can
+// overtake slow SV notes. Active swells render above the conveyor in drawActiveSwells.
+func drawNotes(b *batch.QuadBatch, p *TaikoPlayer, time, scrollScale, barSplit, receptorX, trackY, radius, width, alpha float64) {
 	hd := p.mods.Active(difficulty.Hidden)
+	clockRate := multimode.ClockRate(p.mods)
 
 	for i := len(p.notes) - 1; i >= 0; i-- {
 		n := p.notes[i]
@@ -446,7 +453,7 @@ func drawNotes(b *batch.QuadBatch, p *TaikoPlayer, time, curScroll, scrollScale,
 			continue
 		}
 
-		x := receptorX + (n.StartScroll-curScroll)*scrollScale
+		x := receptorX + (n.StartTime-time)*n.ScrollSpeed*scrollScale
 
 		switch n.Type {
 		case NoteDon, NoteKat:
@@ -456,7 +463,7 @@ func drawNotes(b *batch.QuadBatch, p *TaikoPlayer, time, curScroll, scrollScale,
 			drawHitNote(b, n, x, trackY, radius, alpha*hdFade(x, receptorX, width, hd))
 
 		case NoteDrumroll:
-			endX := receptorX + (n.EndScroll-curScroll)*scrollScale
+			endX := receptorX + (n.EndTime-time)*n.ScrollSpeed*scrollScale
 			if endX < barSplit-radius*2 || x > width+radius*3 {
 				continue
 			}
@@ -465,8 +472,10 @@ func drawNotes(b *batch.QuadBatch, p *TaikoPlayer, time, curScroll, scrollScale,
 				rollAlpha *= hdFade(x, receptorX, width, true)
 			}
 			hitFlash := 0.0
-			if n.Hits > 0 && time-n.HitTime >= 0 && time-n.HitTime < 120.0 {
-				hitFlash = 1.0 - (time-n.HitTime)/120.0
+			if n.Hits > 0 {
+				if rollAge := (time - n.HitTime) / clockRate; rollAge >= 0 && rollAge < 120.0 {
+					hitFlash = 1.0 - rollAge/120.0
+				}
 			}
 			drawDrumroll(b, x, endX, trackY, radius, n.IsBig, hitFlash, rollAlpha)
 
@@ -698,15 +707,16 @@ func drawProgressArc(b *batch.QuadBatch, cx, cy, radius, thickness, frac float64
 
 // drawFlyingNotes renders hit notes arcing up and to the right over flyDuration ms.
 func drawFlyingNotes(b *batch.QuadBatch, p *TaikoPlayer, receptorX, trackY, radius, width, height, time, alpha float64) {
+	clockRate := multimode.ClockRate(p.mods)
 	for _, f := range p.flyNotes {
-		age := time - f.hitTime
+		age := (time - f.hitTime) / clockRate
 		if age < 0 || age > flyDuration {
 			continue
 		}
 		t := age / flyDuration
 
-		x := receptorX + width*0.18*t
-		y := trackY - height*0.42*math.Sin(t*math.Pi*0.62)
+		x := receptorX + width*0.34*t
+		y := trackY - height*0.44*math.Sin(t*math.Pi*0.68)
 
 		col := colDon
 		if f.isKat {
@@ -744,9 +754,9 @@ func taikoFlashlightFraction(combo int64) float64 {
 	}
 }
 
-// drawFL applies the osu!stable Flashlight dark mask to the right of the
-// combo-scaled visibility window with a smooth 12-step horizontal fade edge.
-func drawFL(b *batch.QuadBatch, width, trackY, trackH, receptorX float64, alpha float64, combo int64, mods difficulty.Modifier) {
+// drawFL applies the osu!stable Flashlight dark mask across the full viewport
+// height to the right of the combo-scaled visibility window with a smooth 12-step edge.
+func drawFL(b *batch.QuadBatch, width, height, receptorX float64, alpha float64, combo int64, mods difficulty.Modifier) {
 	if !mods.Active(difficulty.Flashlight) {
 		return
 	}
@@ -758,26 +768,25 @@ func drawFL(b *batch.QuadBatch, width, trackY, trackH, receptorX float64, alpha 
 		return
 	}
 
-	top := trackY - trackH*0.52
-	h := trackH * 1.04
 	const steps = 12
 	if fadeW := maskX - fadeStart; fadeW > 0 {
 		sw := fadeW / steps
 		for i := 0; i < steps; i++ {
 			t := (float64(i) + 0.5) / steps
 			a := 0.96 * alpha * t * t * (3.0 - 2.0*t)
-			multimode.DrawRect(b, fadeStart+float64(i)*sw, top, sw+0.75, h, shade(colBlack, a))
+			multimode.DrawRect(b, fadeStart+float64(i)*sw, 0, sw+0.75, height, shade(colBlack, a))
 		}
 	}
 	if maskX < width {
-		multimode.DrawRect(b, maskX, top, width-maskX, h, shade(colBlack, alpha*0.96))
+		multimode.DrawRect(b, maskX, 0, width-maskX, height, shade(colBlack, alpha*0.96))
 	}
 }
 
 // drawPopups renders judgement popups rising and fading out.
 func drawPopups(b *batch.QuadBatch, p *TaikoPlayer, time, receptorX, trackY, trackH, alpha float64) {
+	clockRate := multimode.ClockRate(p.mods)
 	for _, pop := range p.popups {
-		age := time - pop.time
+		age := (time - pop.time) / clockRate
 		if age < 0 || age > popupFade {
 			continue
 		}

@@ -70,6 +70,11 @@ func NewMultiModeHitErrorMeter(width, height float64, diff *difficulty.Difficult
 	meter.hit50 = float64(meter.diff.Hit50)
 
 	od := meter.diff.GetOD()
+	if meter.diff.Mods.Active(difficulty.HardRock) {
+		od = math.Min(10, od*1.4)
+	} else if meter.diff.Mods.Active(difficulty.Easy) {
+		od *= 0.5
+	}
 	switch mode {
 	case multimode.ModeTaiko:
 		// Official osu!stable Taiko Great / Good windows (ms).
@@ -86,10 +91,22 @@ func NewMultiModeHitErrorMeter(width, height float64, diff *difficulty.Difficult
 		meter.hit100 = math.Floor(diffRange(od, 120, 80, 50)) - 0.5
 		meter.hit50 = meter.hit100
 	case multimode.ModeMania:
-		// Official osu!stable Mania 300 / 100 / 50 windows (ms).
-		meter.hit300 = math.Max(16, 64-3*od)
-		meter.hit100 = math.Max(meter.hit300+1, 127-3*od)
-		meter.hit50 = math.Max(meter.hit100+1, 151-3*od)
+		// Official osu!stable Mania 300 / 100 / 50 windows (ms) with EZ/HR.
+		w300 := 64 - 3*meter.diff.GetOD()
+		w100 := 127 - 3*meter.diff.GetOD()
+		w50 := 151 - 3*meter.diff.GetOD()
+		if meter.diff.Mods.Active(difficulty.Easy) {
+			w300 *= 1.4
+			w100 *= 1.4
+			w50 *= 1.4
+		} else if meter.diff.Mods.Active(difficulty.HardRock) {
+			w300 /= 1.4
+			w100 /= 1.4
+			w50 /= 1.4
+		}
+		meter.hit300 = math.Max(16, w300)
+		meter.hit100 = math.Max(meter.hit300+1, w100)
+		meter.hit50 = math.Max(meter.hit100+1, w50)
 	}
 
 	baseScale := 0.8
