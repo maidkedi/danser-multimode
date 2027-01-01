@@ -24,9 +24,23 @@ type catcherGhost struct {
 type catchBeam struct {
 	x        float64 // exact playfield X where fruit landed on the plate
 	colorIdx int
+	isBanana bool
 	combo    int64
 	kiai     bool
 	time     float64
+}
+
+// kiaiSpark is an additive star/sparkle particle emitted from the catcher
+// plate during Kiai sections.
+type kiaiSpark struct {
+	x, y      float64 // osu! playfield x (0..512), y measured UP from plate
+	vx, vy    float64 // osu! px/ms
+	rot, vrot float64 // radians, rad/ms
+	size      float64 // osu! px
+	colorIdx  int
+	isBanana  bool
+	spawnTime float64
+	life      float64 // ms (real time)
 }
 
 // 0..512 playfield domain and the dash bit.
@@ -114,6 +128,13 @@ type CatchPlayer struct {
 	// renderer.go (spawned on combo break, combo milestones and banana shower
 	// ends).
 	particles []fruitParticle
+	sparks    []kiaiSpark
+
+	// catcherVx / pileSway drive subtle horizontal inertia sway of the stacked
+	// fruit pile when the catcher rapidly changes direction.
+	catcherVx     float64
+	pileSway      float64
+	lastKiaiSpark float64
 
 	// clockRate is the DT/NC/HT timing multiplier; object and replay times stay
 	// in beatmap/song time (matching danser-go's progressMsF), while real-time
@@ -160,10 +181,11 @@ const (
 	hpCatchFruit   = 1.5
 	hpCatchDroplet = 1.0
 
-	particleGravity  = 0.0012 // px/ms^2 pulling thrown/dropped plate fruits down (y up)
-	particleLife     = 820.0  // ms
+	particleGravity  = 0.0014 // px/ms^2 pulling thrown/dropped plate fruits down (y up)
+	particleLife     = 680.0  // ms
 	particleCap      = 48     // max simultaneous particles
-	bananaShowerPops = 10     // debris count at banana shower end
+	kiaiSparkCap     = 48
+	bananaShowerPops = 10 // debris count at banana shower end
 )
 
 // NewCatchPlayer builds a catch player from a beatmap, its replay frames (if any)
@@ -428,17 +450,42 @@ func (p *CatchPlayer) Update(time float64) {
 	p.autoX = p.catcherX
 	realDt := dt / p.clockRate
 	p.liveAudio = p.lastTime > 0 && realDt >= 0 && realDt < 100
-	if (p.dashing || p.hyperDash) && (math.Abs(dx) > 0.05 || p.hyperDash) && (time-p.lastGhostTime)/p.clockRate >= 24 {
+
+	// Subtle horizontal pile inertia sway when catcher accelerates or reverses direction.
+	if realDt > 0.1 && realDt < 100 {
+		vx := dx / realDt
+		accel := vx - p.catcherVx
+		p.catcherVx = vx
+		p.pileSway = clamp(p.pileSway-accel*5.5, -10.0, 10.0)
+		p.pileSway *= math.Exp(-realDt / 85.0)
+	} else if realDt >= 100 {
+		p.catcherVx = 0
+		p.pileSway = 0
+	}
+
+	// osu!stable HyperDash spawns afterimages tightly (~15ms), normal dash slightly wider (~22ms).
+	ghostInterval := 22.0
+	if p.hyperDash {
+		ghostInterval = 15.0
+	}
+	if (p.dashing || p.hyperDash) && (math.Abs(dx) > 0.05 || p.hyperDash) && (time-p.lastGhostTime)/p.clockRate >= ghostInterval {
 		p.ghosts = append(p.ghosts, catcherGhost{x: p.catcherX, facing: p.catcherFacing, hyper: p.hyperDash, time: time})
-		if len(p.ghosts) > 12 {
-			p.ghosts = p.ghosts[len(p.ghosts)-12:]
+		if len(p.ghosts) > 20 {
+			p.ghosts = p.ghosts[len(p.ghosts)-20:]
 		}
 		p.lastGhostTime = time
+	}
+
+	// Gentle ambient kiai sparkles rising from the catcher while moving during Kiai.
+	if p.kiaiActive(time) && math.Abs(dx) > 0.2 && (time-p.lastKiaiSpark)/p.clockRate >= 85.0 {
+		p.lastKiaiSpark = time
+		p.spawnKiaiSparks(p.catcherX, p.lastCatchColorIdx, false, time, 1)
 	}
 
 	p.judgeUpTo(time)
 	p.updateHP(realDt)
 	p.updateParticles(realDt)
+	p.updateSparks(time, realDt)
 	if p.strainCalc != nil {
 		p.strainCalc.ProcessUpTo(time)
 		p.curStars = p.strainCalc.Stars()
@@ -532,6 +579,10 @@ func (p *CatchPlayer) judgeUpTo(time float64) {
 			if caught {
 				p.countGeki++
 				p.score += 1100
+				p.pushBeam(o.X, o.ColorIndex, true, p.combo, p.kiaiActive(o.Time), o.Time)
+				if p.kiaiActive(o.Time) {
+					p.spawnKiaiSparks(o.X, o.ColorIndex, true, o.Time, 2)
+				}
 			}
 			// Banana shower end: the last banana of this spinner explodes.
 			if p.nextIdx+1 >= len(p.objects) || p.objects[p.nextIdx+1].Type != ObjBanana {
@@ -564,7 +615,11 @@ func (p *CatchPlayer) judgeFruit(o *CatchObject, cx float64, caught bool) {
 		p.hp = clamp(p.hp+hpCatchFruit, 0, 100)
 		p.lastCatchTime = o.Time
 		p.lastCatchColorIdx = o.ColorIndex
-		p.pushBeam(o.X, o.ColorIndex, p.combo, p.kiaiActive(o.Time), o.Time)
+		kiaiNow := p.kiaiActive(o.Time)
+		p.pushBeam(o.X, o.ColorIndex, false, p.combo, kiaiNow, o.Time)
+		if kiaiNow {
+			p.spawnKiaiSparks(o.X, o.ColorIndex, false, o.Time, 3)
+		}
 		p.hyperDash = o.HyperDash
 		if o.NewCombo && len(p.pile) > 0 {
 			p.dropPile(o.Time, cx, true)
@@ -595,7 +650,11 @@ func (p *CatchPlayer) judgeDroplet(o *CatchObject, cx float64, caught bool) {
 		p.hp = clamp(p.hp+hpCatchDroplet, 0, 100)
 		p.lastCatchTime = o.Time
 		p.lastCatchColorIdx = o.ColorIndex
-		p.pushBeam(o.X, o.ColorIndex, p.combo, p.kiaiActive(o.Time), o.Time)
+		kiaiNow := p.kiaiActive(o.Time)
+		p.pushBeam(o.X, o.ColorIndex, false, p.combo, kiaiNow, o.Time)
+		if kiaiNow {
+			p.spawnKiaiSparks(o.X, o.ColorIndex, false, o.Time, 2)
+		}
 		p.hyperDash = o.HyperDash
 		p.pushPile(o)
 		return
@@ -634,11 +693,56 @@ func (p *CatchPlayer) recomputeScoreV2() {
 	p.score = int64(math.Round(1000000 * p.acc * (0.9 + 0.1*comboFactor)))
 }
 
-func (p *CatchPlayer) pushBeam(x float64, colorIdx int, combo int64, kiai bool, t float64) {
-	p.beams = append(p.beams, catchBeam{x: x, colorIdx: colorIdx, combo: combo, kiai: kiai, time: t})
-	if len(p.beams) > 16 {
-		p.beams = p.beams[len(p.beams)-16:]
+func (p *CatchPlayer) pushBeam(x float64, colorIdx int, isBanana bool, combo int64, kiai bool, t float64) {
+	p.beams = append(p.beams, catchBeam{x: x, colorIdx: colorIdx, isBanana: isBanana, combo: combo, kiai: kiai, time: t})
+	if len(p.beams) > 18 {
+		p.beams = p.beams[len(p.beams)-18:]
 	}
+}
+
+func (p *CatchPlayer) spawnKiaiSparks(x float64, colorIdx int, isBanana bool, t float64, count int) {
+	seed := uint32(t*11.0) ^ uint32(p.combo*2654435761)
+	for i := 0; i < count; i++ {
+		h := seed ^ uint32(i+1)*2246822519
+		spread := (float64(h&0x3ff)/511.5 - 1.0)
+		vx := spread * (0.06 + (float64((h>>10)&0xff)/255.0)*0.11)
+		vy := 0.14 + (float64((h>>18)&0xff)/255.0)*0.18
+		p.sparks = append(p.sparks, kiaiSpark{
+			x:         clamp(x+spread*p.halfCatchWidth*0.45, 0, playfieldWidth),
+			y:         8.0 + float64((h>>8)&0x7),
+			vx:        vx,
+			vy:        vy,
+			rot:       float64(h&0xff) * 0.025,
+			vrot:      spread * 0.008,
+			size:      10.0 + (float64((h>>24)&0xff)/255.0)*10.0,
+			colorIdx:  colorIdx,
+			isBanana:  isBanana,
+			spawnTime: t,
+			life:      420.0 + float64((h>>16)&0x7f)*1.4,
+		})
+	}
+	if len(p.sparks) > kiaiSparkCap {
+		p.sparks = p.sparks[len(p.sparks)-kiaiSparkCap:]
+	}
+}
+
+func (p *CatchPlayer) updateSparks(time, realDt float64) {
+	if len(p.sparks) == 0 {
+		return
+	}
+	alive := p.sparks[:0]
+	for _, s := range p.sparks {
+		age := (time - s.spawnTime) / p.clockRate
+		if age < 0 || age > s.life {
+			continue
+		}
+		s.x += s.vx * realDt
+		s.y += s.vy * realDt
+		s.vy -= 0.00035 * realDt
+		s.rot += s.vrot * realDt
+		alive = append(alive, s)
+	}
+	p.sparks = alive
 }
 
 // dropPile expels the caught-fruit pile off the plate: explode=true throws
@@ -698,25 +802,26 @@ func (p *CatchPlayer) spawnParticle(o *CatchObject, t, cx float64, i int, explod
 
 	var vx, vy, vrot, life float64
 	if explode {
-		// Radiate outward from plate center + launch upward in an osu!stable parabolic arc.
+		// osu!stable NewCombo pile drop: gentle upward hop (~12-20px) with mild
+		// outward scatter so the pile detaches cleanly and falls below the plate.
 		outDir := rel
-		if math.Abs(outDir) < 0.18 {
+		if math.Abs(outDir) < 0.15 {
 			if i%2 == 0 {
-				outDir = -0.40
+				outDir = -0.32
 			} else {
-				outDir = 0.40
+				outDir = 0.32
 			}
 		}
-		vx = outDir*0.24 + jitter*0.08
-		vy = 0.34 + 0.045*float64(i%4) + math.Abs(jitter)*0.07
-		vrot = (outDir + jitter*0.4) * 0.008
+		vx = outDir*0.14 + jitter*0.055
+		vy = 0.11 + 0.02*float64(i%4) + math.Abs(jitter)*0.045
+		vrot = (outDir + jitter*0.4) * 0.006
 		life = particleLife
 	} else {
 		// Combo break: drop straight down off the plate with gentle drift.
-		vx = jitter * 0.04
-		vy = -0.02
+		vx = jitter * 0.03
+		vy = -0.04
 		vrot = jitter * 0.004
-		life = 640.0
+		life = 560.0
 	}
 
 	p.particles = append(p.particles, fruitParticle{
@@ -955,7 +1060,11 @@ func (p *CatchPlayer) Reset() {
 	p.popups = p.popups[:0]
 	p.beams = p.beams[:0]
 	p.particles = p.particles[:0]
+	p.sparks = p.sparks[:0]
 	p.ghosts = p.ghosts[:0]
+	p.catcherVx = 0
+	p.pileSway = 0
+	p.lastKiaiSpark = -1e9
 	p.relaxX = playfieldWidth / 2
 	p.relaxCursorActive = false
 	p.lastCatchTime = -1e9

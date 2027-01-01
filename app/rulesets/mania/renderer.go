@@ -661,7 +661,8 @@ func (p *ManiaPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 				lightFade = 1.0
 			} else if c < len(p.colReleaseTime) {
 				if releaseAge := (time - p.colReleaseTime[c]) / clockRate; releaseAge >= 0 && releaseAge < 250.0 {
-					lightFade = 1.0 - releaseAge/250.0
+					u := 1.0 - releaseAge/250.0
+					lightFade = u * (0.35 + 0.65*u) // smooth 250ms osu!stable StageLight release decay
 				}
 			}
 			if lightFade <= 0.001 {
@@ -789,48 +790,6 @@ func (p *ManiaPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 
 	// 9. LightingN (non-miss hits only) & LightingL (while holding LN)
 	clockRate := multimode.ClockRate(p.mods)
-	lightNFrames := skin.GetFrames(lightingNTex, true)
-	if len(lightNFrames) > 0 && !isPlaceholderTex(lightNFrames[0]) {
-		// osu!stable LightingN uses AnimationFramerate when > 0, else 60 FPS (16.67ms/frame).
-		frameTime := 1000.0 / 60.0
-		if info := skin.GetInfo(); info != nil && info.AnimationFramerate > 0 {
-			frameTime = 1000.0 / info.AnimationFramerate
-		}
-		dur := frameTime * float64(len(lightNFrames))
-		for c := 0; c < p.keyCount; c++ {
-			if c >= len(p.burstTimes) {
-				break
-			}
-			age := (time - p.burstTimes[c]) / clockRate
-			if age < 0 || age >= dur {
-				continue
-			}
-			idx := int(age / frameTime)
-			if idx >= len(lightNFrames) {
-				idx = len(lightNFrames) - 1
-			}
-			rg := lightNFrames[idx]
-			if isPlaceholderTex(rg) {
-				continue
-			}
-			fade := 1.0
-			if len(lightNFrames) == 1 {
-				fade = 1.0 - age/dur
-			} else if age > dur*0.7 {
-				fade = (dur - age) / (dur * 0.3)
-			}
-			lw := float64(rg.Width) * s768
-			lh := float64(rg.Height) * s768
-			if ini != nil && c < len(ini.LightingNWidth) && ini.LightingNWidth[c] > 0 && rg.Width > 0 {
-				lw = ini.LightingNWidth[c] * s480
-				lh = lw * (float64(rg.Height) / float64(rg.Width))
-			}
-			b.SetAdditive(true)
-			multimode.DrawSkinTextureFlipped(b, rg, colX[c]+colW[c]/2-lw/2, hitPos-lh/2, lw, lh, false, upscroll, color2.NewRGBA(1, 1, 1, float32(0.85*fade*alpha)))
-			b.SetAdditive(false)
-		}
-	}
-
 	holdingCols := make([]bool, p.keyCount)
 	anyHolding := false
 	for _, n := range p.notes {
@@ -840,22 +799,86 @@ func (p *ManiaPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 		}
 	}
 
+	lightFPS := 60.0
+	if info := skin.GetInfo(); info != nil && info.AnimationFramerate > 0 {
+		lightFPS = info.AnimationFramerate
+	}
+	lightFrameTime := 1000.0 / lightFPS
+
+	lightNFrames := skin.GetFrames(lightingNTex, true)
+	if len(lightNFrames) > 0 && !isPlaceholderTex(lightNFrames[0]) {
+		// Single-frame LightingN lasts 180ms with smooth scale/alpha decay;
+		// multi-frame LightingN plays through all frames at AnimationFramerate (default 60 FPS).
+		dur := lightFrameTime * float64(len(lightNFrames))
+		if len(lightNFrames) == 1 {
+			dur = 180.0
+		}
+		for c := 0; c < p.keyCount; c++ {
+			if c >= len(p.burstTimes) {
+				break
+			}
+			age := (time - p.burstTimes[c]) / clockRate
+			if age < 0 || age >= dur {
+				continue
+			}
+			idx := int(age / lightFrameTime)
+			if idx >= len(lightNFrames) {
+				idx = len(lightNFrames) - 1
+			}
+			rg := lightNFrames[idx]
+			if isPlaceholderTex(rg) {
+				continue
+			}
+			t := age / dur
+			fade := 1.0
+			scaleMult := 1.0
+			if len(lightNFrames) == 1 {
+				// Smooth EaseOut fade and gentle expansion for single-frame LightingN skins.
+				u := 1.0 - t
+				fade = u * u
+				scaleMult = 0.92 + 0.24*(1.0-u*u)
+			} else if t > 0.65 {
+				u := (1.0 - t) / 0.35
+				fade = u * u
+			}
+			// Avoid double-blooming when LightingL is already active on the same column.
+			baseAlpha := 0.82
+			if holdingCols[c] {
+				baseAlpha = 0.42
+			}
+			lw := float64(rg.Width) * s768 * scaleMult
+			lh := float64(rg.Height) * s768 * scaleMult
+			if ini != nil && c < len(ini.LightingNWidth) && ini.LightingNWidth[c] > 0 && rg.Width > 0 {
+				lw = ini.LightingNWidth[c] * s480 * scaleMult
+				lh = lw * (float64(rg.Height) / float64(rg.Width))
+			}
+			b.SetAdditive(true)
+			multimode.DrawSkinTextureFlipped(b, rg, colX[c]+colW[c]/2-lw/2, hitPos-lh/2, lw, lh, false, upscroll, color2.NewRGBA(1, 1, 1, float32(baseAlpha*fade*alpha)))
+			b.SetAdditive(false)
+		}
+	}
+
 	lightLFrames := skin.GetFrames(lightingLTex, true)
 	if anyHolding && len(lightLFrames) > 0 && !isPlaceholderTex(lightLFrames[0]) {
-		rg := resolveAnimFrame(lightLFrames, animTime, skinFrameTime(len(lightLFrames)))
+		rg := resolveAnimFrame(lightLFrames, animTime, lightFrameTime)
 		if rg != nil && !isPlaceholderTex(rg) {
+			// Subtle pulse for single-frame LightingL so held LNs still feel alive.
+			lScale := 1.0
+			if len(lightLFrames) == 1 {
+				lScale = 0.96 + 0.08*math.Sin(animTime*0.025)
+			}
 			b.SetAdditive(true)
 			for c := 0; c < p.keyCount; c++ {
 				if !holdingCols[c] {
 					continue
 				}
-				lw := float64(rg.Width) * s768
-				lh := float64(rg.Height) * s768
+				lw := float64(rg.Width) * s768 * lScale
+				lh := float64(rg.Height) * s768 * lScale
 				if ini != nil && c < len(ini.LightingLWidth) && ini.LightingLWidth[c] > 0 && rg.Width > 0 {
-					lw = ini.LightingLWidth[c] * s480
+					lw = ini.LightingLWidth[c] * s480 * lScale
 					lh = lw * (float64(rg.Height) / float64(rg.Width))
 				}
-				multimode.DrawSkinTextureFlipped(b, rg, colX[c]+colW[c]/2-lw/2, hitPos-lh/2, lw, lh, false, upscroll, color2.NewRGBA(1, 1, 1, float32(0.85*alpha)))
+				multimode.DrawSkinTextureFlipped(b, rg, colX[c]+colW[c]/2-lw/2, hitPos-lh/2, lw, lh, false, upscroll, color2.NewRGBA(1, 1, 1, float32(0.80*alpha)))
 			}
 			b.SetAdditive(false)
 		}
@@ -1503,13 +1526,19 @@ func (p *ManiaPlayer) drawOverlay(b *batch.QuadBatch, stageX, stageW, s768, alph
 		}
 		comboCol := color2.NewRGBA(1, 1, 1, float32(alpha))
 		if anyHolding {
-			comboCol = color2.NewRGBA(holdComboCol.R, holdComboCol.G, holdComboCol.B, holdComboCol.A*float32(alpha))
+			// Gentle luminance/scale breath while holding an LN in osu!stable.
+			pulse := 0.5 + 0.5*math.Sin((time/clockRate)*0.022)
+			scaleY *= 1.0 + 0.04*pulse
+			r := holdComboCol.R + (1.0-holdComboCol.R)*float32(0.18*pulse)
+			g := holdComboCol.G + (1.0-holdComboCol.G)*float32(0.18*pulse)
+			bl := holdComboCol.B + (1.0-holdComboCol.B)*float32(0.18*pulse)
+			comboCol = color2.NewRGBA(r, g, bl, holdComboCol.A*float32(alpha))
 		}
 		drawCombo(p.combo, scaleY, comboCol)
 	} else if p.comboBreakVal > 0 && breakComboCol.A > 0.001 {
 		if age := (time - p.comboBreakTime) / clockRate; age >= 0 && age < 200.0 {
-			fade := 1.0 - age/200.0
-			col := color2.NewRGBA(breakComboCol.R, breakComboCol.G, breakComboCol.B, breakComboCol.A*float32(fade*alpha))
+			u := 1.0 - age/200.0
+			col := color2.NewRGBA(breakComboCol.R, breakComboCol.G, breakComboCol.B, breakComboCol.A*float32(u*u*alpha))
 			drawCombo(p.comboBreakVal, 1.0, col)
 		}
 	}
@@ -1520,6 +1549,8 @@ func (p *ManiaPlayer) drawOverlay(b *batch.QuadBatch, stageX, stageW, s768, alph
 		if age >= 0 && age < 240.0 {
 			fade := 1.0
 			jScale := 1.0
+			yOff := 0.0
+			isMiss := p.lastJudgeText == "MISS" || p.lastJudgeText == "Miss"
 			switch {
 			case age < 50.0:
 				t := age / 50.0
@@ -1530,7 +1561,12 @@ func (p *ManiaPlayer) drawOverlay(b *batch.QuadBatch, stageX, stageW, s768, alph
 				t := (age - 50.0) / 50.0
 				jScale = 1.1 - 0.1*t
 			case age >= 140.0:
-				fade = 1.0 - (age-140.0)/100.0
+				t := (age - 140.0) / 100.0
+				fade = 1.0 - t
+				if isMiss {
+					yOff = 14.0 * s768 * t
+					jScale = 1.0 - 0.12*t
+				}
 			}
 			if fade > 0.001 {
 				key := maniaJudgeKey(p.lastJudgeText)
@@ -1546,15 +1582,24 @@ func (p *ManiaPlayer) drawOverlay(b *batch.QuadBatch, stageX, stageW, s768, alph
 					frames = skin.GetFrames(tex, true)
 				}
 				if len(frames) > 0 && !isPlaceholderTex(frames[0]) {
-					rg := resolveAnimFrame(frames, age, skinFrameTime(len(frames)))
+					// Animated judgements (e.g. rainbow MAX/300g) run at AnimationFramerate or 60 FPS when multi-frame.
+					jFrameTime := skinFrameTime(len(frames))
+					if len(frames) > 1 {
+						if info := skin.GetInfo(); info != nil && info.AnimationFramerate > 0 {
+							jFrameTime = 1000.0 / info.AnimationFramerate
+						} else if len(frames) >= 4 {
+							jFrameTime = 1000.0 / 30.0
+						}
+					}
+					rg := resolveAnimFrame(frames, age, jFrameTime)
 					if rg != nil && !isPlaceholderTex(rg) {
 						jw := float64(rg.Width) * s768 * jScale * judgementScale
 						jh := float64(rg.Height) * s768 * jScale * judgementScale
-						multimode.DrawSkinTextureFlipped(b, rg, cx-jw/2, scorePos-jh/2, jw, jh, false, false, color2.NewRGBA(1, 1, 1, float32(fade*alpha)))
+						multimode.DrawSkinTextureFlipped(b, rg, cx-jw/2, scorePos+yOff-jh/2, jw, jh, false, false, color2.NewRGBA(1, 1, 1, float32(fade*alpha)))
 						return
 					}
 				}
-				multimode.DrawTextCentered(b, p.lastJudgeText, cx, scorePos, 34*s768*jScale*judgementScale,
+				multimode.DrawTextCentered(b, p.lastJudgeText, cx, scorePos+yOff, 34*s768*jScale*judgementScale,
 					color2.NewRGBA(p.lastJudgeCol.R, p.lastJudgeCol.G, p.lastJudgeCol.B, float32(fade*alpha)))
 			}
 		}

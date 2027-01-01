@@ -183,6 +183,7 @@ func (p *CatchPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 	p.drawCatcherBeam(b, pfX, catcherY, height, scale, time, alpha)
 	p.drawCatcher(b, pfX, catcherY, scale, time, alpha)
 	p.drawPlateFruits(b, pfX, catcherY, scale, time, alpha)
+	p.drawKiaiSparks(b, pfX, catcherY, scale, time, alpha)
 	p.drawParticles(b, pfX, catcherY, scale, alpha)
 	p.drawObjects(b, pfX, pfY, catcherY, scale, time, alpha)
 	p.drawCombo(b, pfX, catcherY, scale, time, alpha)
@@ -339,8 +340,9 @@ func (p *CatchPlayer) drawGhostTrail(b *batch.QuadBatch, pfX, catcherY, scale, t
 		if age < 0 || age > ghostLife {
 			continue
 		}
-		a := alpha * (1.0 - age/ghostLife)
-		if a <= 0 {
+		t := 1.0 - age/ghostLife
+		a := alpha * t * t
+		if a <= 0.005 {
 			continue
 		}
 
@@ -377,16 +379,20 @@ func (p *CatchPlayer) drawCatcherBeam(b *batch.QuadBatch, pfX, catcherY, height,
 	if len(p.beams) == 0 {
 		return
 	}
-	rg := skin.GetTexture("lighting")
-	if rg == nil || rg.Width <= 4 || rg.Height <= 4 {
-		rg = getCatchBeamRegion()
+	// Always use the silky tapered vertical plume unless the active skin supplies
+	// an explicitly tall vertical beam texture (Height > Width*1.5). Standard-mode
+	// circular/halo lighting.png textures (and osu-default's circular lighting)
+	// would otherwise flatten or break Catch's vertical hit beam.
+	rg := getCatchBeamRegion()
+	if skinRg := skin.GetTexture("lighting"); skinRg != nil && skinRg.Width > 8 && float64(skinRg.Height) > float64(skinRg.Width)*1.5 {
+		rg = skinRg
 	}
 	if rg == nil {
 		return
 	}
 
 	b.SetAdditive(true)
-	baseW := p.catcherWidth * scale * 0.42
+	baseW := p.catcherWidth * scale * 0.44
 	kiaiNow := p.kiaiActive(time)
 	kiaiPulse := 1.0
 	if kiaiNow {
@@ -406,10 +412,15 @@ func (p *CatchPlayer) drawCatcherBeam(b *batch.QuadBatch, pfX, catcherY, height,
 		if isKiai {
 			pulse = kiaiPulse
 		}
-		beamH := hFrac * pulse * height * (0.38 + 0.62*t)
+		beamH := hFrac * pulse * height * (0.42 + 0.58*t)
 		bw := baseW * wMult * pulse
-		col := fruitColorAt(bm.colorIdx, clamp(alpha*0.72*aMult*fade, 0, 1))
-		core := color2.NewRGBA(1, 1, 1, f32(clamp(alpha*0.85*aMult*fade, 0, 1)))
+		var col color2.Color
+		if bm.isBanana {
+			col = bananaTintAt(bm.colorIdx, clamp(alpha*0.78*aMult*fade, 0, 1))
+		} else {
+			col = fruitColorAt(bm.colorIdx, clamp(alpha*0.78*aMult*fade, 0, 1))
+		}
+		core := color2.NewRGBA(1, 1, 1, f32(clamp(alpha*0.90*aMult*fade, 0, 1)))
 
 		// Outer ComboColor plume rising straight up from (bx, catcherY).
 		b.SetColorM(col)
@@ -592,13 +603,55 @@ func (p *CatchPlayer) drawPlateFruits(b *batch.QuadBatch, pfX, catcherY, scale, 
 		bounceY := 0.0
 		if age := (time - o.CatchTime) / p.clockRate; age >= 0 && age < 110.0 {
 			u := 1.0 - age/110.0
-			bounceScale = 1.0 + 0.18*(u*u)
-			bounceY = 6.0 * scale * (u * u)
+			bounceScale = 1.0 + 0.16*(u*u)
+			bounceY = 4.0 * scale * (u * u)
 		}
-		px := cx + o.CatchOffsetX*scale
+		// Subtle inertia sway proportional to stack height when catcher reverses direction.
+		swayFactor := (o.CatchOffsetY + 6.0) / 34.0
+		px := cx + (o.CatchOffsetX+p.pileSway*swayFactor)*scale
 		// Rest the fruit cleanly ON TOP of the plate surface, stacking overlapping fruits upward.
 		py := catcherY - d*0.38 - o.CatchOffsetY*scale - bounceY
-		drawFruitSkinRot(b, name, px, py, d*bounceScale, o.Rotation, fruitColorAt(o.ColorIndex, alpha), alpha, o.HyperDash && showAura, 1.2*scale)
+		drawFruitSkinRot(b, name, px, py, d*bounceScale, o.Rotation+p.pileSway*0.012*swayFactor, fruitColorAt(o.ColorIndex, alpha), alpha, o.HyperDash && showAura, 1.2*scale)
+	}
+}
+
+// drawKiaiSparks renders additive star/sparkle particles bursting from the catcher during Kiai.
+func (p *CatchPlayer) drawKiaiSparks(b *batch.QuadBatch, pfX, catcherY, scale, time, alpha float64) {
+	if len(p.sparks) == 0 {
+		return
+	}
+	texName := "star2"
+	if skin.GetTexture(texName) == nil {
+		texName = "star"
+	}
+	hasTex := skin.GetTexture(texName) != nil
+
+	b.SetAdditive(true)
+	defer b.SetAdditive(false)
+	for _, s := range p.sparks {
+		age := (time - s.spawnTime) / p.clockRate
+		if age < 0 || age > s.life {
+			continue
+		}
+		t := age / s.life
+		fade := alpha * (1.0 - t) * (1.0 - t*0.3)
+		if fade <= 0.005 {
+			continue
+		}
+		px := pfX + s.x*scale
+		py := catcherY - s.y*scale
+		sz := s.size * scale * (1.0 - 0.35*t)
+		var col color2.Color
+		if s.isBanana {
+			col = bananaTintAt(s.colorIdx, fade)
+		} else {
+			col = fruitColorAt(s.colorIdx, fade)
+		}
+		if hasTex {
+			multimode.DrawSkinTextureRot(b, texName, px, py, sz, sz, s.rot, col)
+		} else {
+			multimode.DrawCircle(b, px, py, sz*0.35, col)
+		}
 	}
 }
 

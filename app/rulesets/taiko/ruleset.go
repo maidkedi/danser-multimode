@@ -18,6 +18,17 @@ type flyNote struct {
 	isKat   bool
 	isBig   bool
 	hitTime float64
+	hpAtHit float64
+}
+
+type taikoSpark struct {
+	x, y      float64 // normalized offset from receptor in trackH units
+	vx, vy    float64 // trackH units / ms
+	rot, vrot float64 // radians, rad/ms
+	size      float64 // trackH fraction
+	col       color2.Color
+	spawnTime float64
+	life      float64 // ms (real time)
 }
 
 const (
@@ -103,6 +114,10 @@ type TaikoPlayer struct {
 	strainPeaks      []float64
 	popups           []judgementPopup
 	flyNotes         []flyNote
+	sparks           []taikoSpark
+	wasClear         bool
+	clearToggleTime  float64
+	lastKiaiSpark    float64
 	lastHitTime      float64
 	lastHitDelta     float64
 	hitEventSeq      int64
@@ -334,6 +349,10 @@ func (p *TaikoPlayer) Update(time float64) {
 		p.Reset()
 	}
 	p.liveAudio = p.lastTime > 0 && time-p.lastTime >= 0 && time-p.lastTime < 100
+	dt := time - p.lastTime
+	if dt < 0 {
+		dt = 0
+	}
 	p.lastTime = time
 
 	for len(p.events) > 0 && p.events[0].time <= time {
@@ -341,6 +360,22 @@ func (p *TaikoPlayer) Update(time float64) {
 		p.events = p.events[1:]
 		p.handleInput(ev)
 	}
+
+	// Track HP >= 80% clear flower bloom transitions.
+	isClear := p.hp >= 0.8 && !p.failed
+	if isClear != p.wasClear {
+		p.wasClear = isClear
+		p.clearToggleTime = time
+	}
+
+	// Spawn subtle ambient kiai stars rising above the receptor/track during Kiai.
+	clockRate := multimode.ClockRate(p.mods)
+	realDt := dt / clockRate
+	if p.isKiaiAt(time) && (time-p.lastKiaiSpark)/clockRate >= 110.0 {
+		p.lastKiaiSpark = time
+		p.spawnAmbientKiaiSpark(time)
+	}
+	p.updateSparks(time, realDt, clockRate)
 
 	missBound := p.missWin - 0.5
 
@@ -423,6 +458,7 @@ func (p *TaikoPlayer) handleInput(ev inputEvent) {
 			p.countKatu++
 			p.replaceOrPushJudgement("100k", colGood, ev.time)
 		}
+		p.spawnHitSparks(ev.time, ev.isKat, true, p.isKiaiAt(ev.time))
 		if p.liveAudio {
 			multimode.PlayTaikoHit(p.bMap, ev.time, ev.isKat, true, int64(p.lastBigNote.Index))
 		}
@@ -490,10 +526,11 @@ func (p *TaikoPlayer) handleInput(ev inputEvent) {
 				p.score += rollPts
 			}
 			p.addHP(0.005)
-			p.flyNotes = append(p.flyNotes, flyNote{isKat: ev.isKat, isBig: n.IsBig, hitTime: ev.time})
+			p.flyNotes = append(p.flyNotes, flyNote{isKat: ev.isKat, isBig: n.IsBig, hitTime: ev.time, hpAtHit: p.hp})
 			if len(p.flyNotes) > 48 {
 				p.flyNotes = p.flyNotes[len(p.flyNotes)-48:]
 			}
+			p.spawnHitSparks(ev.time, ev.isKat, n.IsBig, true)
 		}
 		if p.liveAudio {
 			multimode.PlayTaikoHit(p.bMap, ev.time, ev.isKat, n.IsBig, int64(n.Index))
@@ -540,9 +577,12 @@ func (p *TaikoPlayer) handleInput(ev inputEvent) {
 	p.lastHitDelta = ev.time - n.StartTime
 	p.hitEventSeq++
 	p.pendingHitErrors = append(p.pendingHitErrors, multimode.HitErrorEvent{Time: ev.time, Delta: p.lastHitDelta})
-	p.flyNotes = append(p.flyNotes, flyNote{isKat: ev.isKat, isBig: n.IsBig, hitTime: ev.time})
+	p.flyNotes = append(p.flyNotes, flyNote{isKat: ev.isKat, isBig: n.IsBig, hitTime: ev.time, hpAtHit: p.hp})
 	if len(p.flyNotes) > 48 {
 		p.flyNotes = p.flyNotes[len(p.flyNotes)-48:]
+	}
+	if n.IsBig || p.isKiaiAt(ev.time) {
+		p.spawnHitSparks(ev.time, ev.isKat, n.IsBig, p.isKiaiAt(ev.time))
 	}
 	if p.liveAudio {
 		multimode.PlayTaikoHit(p.bMap, ev.time, ev.isKat, n.IsBig, int64(n.Index))
@@ -895,6 +935,10 @@ func (p *TaikoPlayer) Reset() {
 
 	p.popups = p.popups[:0]
 	p.flyNotes = p.flyNotes[:0]
+	p.sparks = p.sparks[:0]
+	p.wasClear = false
+	p.clearToggleTime = noDrumFlash
+	p.lastKiaiSpark = noDrumFlash
 	p.lastHitTime = 0
 	p.lastHitDelta = 0
 	p.hitEventSeq = 0
@@ -913,6 +957,91 @@ func (p *TaikoPlayer) Reset() {
 		n.LastSwellKat = false
 		n.LastSwellHitTime = noDrumFlash
 	}
+}
+
+func (p *TaikoPlayer) spawnHitSparks(t float64, isKat, isBig, isKiai bool) {
+	count := 3
+	if isBig {
+		count = 6
+	} else if isKiai {
+		count = 4
+	}
+	baseCol := colKiaiGlow
+	if !isKiai {
+		if isKat {
+			baseCol = colKatFlash
+		} else {
+			baseCol = colDonFlash
+		}
+	}
+	seed := uint32(t*13.0) ^ uint32(p.hitEventSeq*2654435761)
+	for i := 0; i < count; i++ {
+		h := seed ^ uint32(i+1)*2246822519
+		angle := -math.Pi*0.88 + (float64(h&0x3ff)/1023.0)*math.Pi*0.76
+		speed := 0.0014 + (float64((h>>10)&0x3ff)/1023.0)*0.0018
+		if isBig {
+			speed *= 1.25
+		}
+		size := 0.14 + (float64((h>>20)&0xff)/255.0)*0.11
+		if isBig {
+			size *= 1.25
+		}
+		vrot := (float64((h>>8)&0xff)/127.5 - 1.0) * 0.009
+		p.sparks = append(p.sparks, taikoSpark{
+			x:         0,
+			y:         0,
+			vx:        math.Cos(angle) * speed,
+			vy:        math.Sin(angle) * speed,
+			rot:       float64(h&0xff) * 0.025,
+			vrot:      vrot,
+			size:      size,
+			col:       baseCol,
+			spawnTime: t,
+			life:      380.0 + float64((h>>16)&0x7f)*1.4,
+		})
+	}
+	if len(p.sparks) > 64 {
+		p.sparks = p.sparks[len(p.sparks)-64:]
+	}
+}
+
+func (p *TaikoPlayer) spawnAmbientKiaiSpark(t float64) {
+	h := uint32(t*7.0) * 2654435761
+	xOff := 0.4 + (float64(h&0x3ff)/1023.0)*4.8
+	p.sparks = append(p.sparks, taikoSpark{
+		x:         xOff,
+		y:         -0.48,
+		vx:        (float64((h>>10)&0xff)/127.5 - 1.0) * 0.00035,
+		vy:        -(0.00075 + (float64((h>>18)&0xff)/255.0)*0.00065),
+		rot:       float64(h&0xff) * 0.025,
+		vrot:      (float64((h>>8)&0xff)/127.5 - 1.0) * 0.005,
+		size:      0.13 + (float64((h>>24)&0xff)/255.0)*0.09,
+		col:       colKiaiGlow,
+		spawnTime: t,
+		life:      520.0,
+	})
+	if len(p.sparks) > 64 {
+		p.sparks = p.sparks[len(p.sparks)-64:]
+	}
+}
+
+func (p *TaikoPlayer) updateSparks(time, realDt, clockRate float64) {
+	if len(p.sparks) == 0 {
+		return
+	}
+	alive := p.sparks[:0]
+	for _, s := range p.sparks {
+		age := (time - s.spawnTime) / clockRate
+		if age < 0 || age > s.life {
+			continue
+		}
+		s.x += s.vx * realDt
+		s.y += s.vy * realDt
+		s.vy += 0.0000022 * realDt // gentle gravity
+		s.rot += s.vrot * realDt
+		alive = append(alive, s)
+	}
+	p.sparks = alive
 }
 
 // ScrollPosAt returns the beatmap's cumulative SV+BPM scroll position at time t.

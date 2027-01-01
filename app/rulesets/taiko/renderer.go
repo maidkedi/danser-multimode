@@ -17,12 +17,12 @@ import (
 var _ multimode.ModePlayer = (*TaikoPlayer)(nil)
 
 const (
-	flyDuration    = 500.0 // osu!stable parabolic arc duration (ms)
+	flyDuration    = 360.0 // osu!stable parabolic arc to HP bar tip (ms)
 	hitBurstTime   = 200.0 // osu!stable drum flash (100ms hold + 100ms fade)
 	swellClearFade = 280.0
 	popupFade      = 350.0 // osu!stable judgement total duration (ms)
-	popupRise      = 0.015
-	popupPop       = 100.0
+	popupRise      = 0.008
+	popupPop       = 80.0
 	flRadius       = 0.45
 	drumInnerRatio = 0.62
 	drumOuterRatio = 1.55
@@ -98,6 +98,7 @@ func (p *TaikoPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 	scrollScale := speedMult * (height / 480.0)
 
 	if showPippidon {
+		drawClearFlower(b, barSplit, trackY, trackH, time, alpha, p)
 		drawPippidon(b, barSplit, trackY, trackH, time, alpha, p)
 	}
 	drawTrack(b, width, barSplit, trackY, trackH, alpha)
@@ -111,6 +112,7 @@ func (p *TaikoPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 	if showDrumCombo {
 		drawCombo(b, drumX, trackY, trackH, time, alpha, p)
 	}
+	drawSparks(b, p, receptorX, trackY, trackH, time, alpha)
 	if showHitArcs {
 		drawFlyingNotes(b, p, receptorX, trackY, baseRadius, width, height, time, alpha)
 	}
@@ -134,26 +136,97 @@ func pippidonState(failed, kiai bool, hp float64) string {
 	}
 }
 
+// drawClearFlower renders the osu!stable Taiko clear flower (taiko-flower-clear /
+// taiko-flower-group) blooming above the left track edge when HP >= 80%.
+func drawClearFlower(b *batch.QuadBatch, barSplit, trackY, trackH, time, alpha float64, p *TaikoPlayer) {
+	rg := skin.GetTexture("taiko-flower-clear")
+	if rg == nil || rg.Width <= 2 || rg.Height <= 2 {
+		rg = skin.GetTexture("taiko-flower-group")
+	}
+	if rg == nil || rg.Width <= 2 || rg.Height <= 2 {
+		return
+	}
+
+	clockRate := multimode.ClockRate(p.mods)
+	age := (time - p.clearToggleTime) / clockRate
+	var scale, visAlpha float64
+	if p.wasClear {
+		if age < 0 {
+			age = 0
+		}
+		if age < 260.0 {
+			t := age / 260.0
+			// EaseOutBack bloom pop.
+			u := 1.0 - t
+			scale = 1.0 - u*u*u + 0.14*math.Sin(t*math.Pi)
+			visAlpha = math.Min(1.0, t*1.6)
+		} else {
+			scale = 1.0
+			visAlpha = 1.0
+		}
+	} else {
+		if age < 0 || age >= 200.0 || p.clearToggleTime <= noDrumFlash+1 {
+			return
+		}
+		t := age / 200.0
+		scale = 1.0 - 0.35*t
+		visAlpha = 1.0 - t
+	}
+
+	// Subtle beat-synced pulse while bloomed.
+	if p.bMap != nil && p.bMap.Timings != nil && p.bMap.Timings.HasPoints() {
+		if bl := p.bMap.Timings.GetPointAt(time).GetBaseBeatLength(); bl > 0 {
+			phase := math.Mod(math.Max(0, time), bl) / bl
+			scale *= 1.0 + 0.04*(1.0-phase)
+		}
+	}
+
+	flowerH := trackH * 0.72 * scale
+	flowerW := flowerH * (float64(rg.Width) / float64(rg.Height))
+	cx := barSplit * 0.92
+	cy := trackY - trackH*0.5 - flowerH*0.36
+	multimode.DrawSkinTextureFlipped(b, rg, cx-flowerW/2, cy-flowerH/2, flowerW, flowerH, false, false, shade(colWhite, alpha*visAlpha))
+}
+
 // drawPippidon renders the animated Taiko mascot above the left drum when the
-// active skin supplies pippidon{idle,kiai,clear,fail} frames.
+// active skin (or osu-default fallback) supplies pippidon{idle,kiai,clear,fail} frames.
 func drawPippidon(b *batch.QuadBatch, barSplit, trackY, trackH, time, alpha float64, p *TaikoPlayer) {
 	name := pippidonState(p.failed, p.isKiaiAt(time), p.hp)
 
-	frames := skin.GetFrames(name, true)
+	// osu!stable names Pippidon frames without a hyphen (pippidonidle0.png, etc.).
+	frames := skin.GetFrames(name, false)
+	if len(frames) == 0 {
+		frames = skin.GetFrames(name, true)
+	}
 	if len(frames) == 0 && name != "pippidonidle" {
-		frames = skin.GetFrames("pippidonidle", true)
+		frames = skin.GetFrames("pippidonidle", false)
+		if len(frames) == 0 {
+			frames = skin.GetFrames("pippidonidle", true)
+		}
 	}
 	if len(frames) == 0 {
 		return
 	}
 
-	frameMs := 120.0
+	// Beat-synced osu!stable Pippidon cadence: 1 beat per 2 frames in idle/kiai,
+	// brisker full-cycle bounce in clear, slower in fail.
+	beatLen := 480.0
+	if p.bMap != nil && p.bMap.Timings != nil && p.bMap.Timings.HasPoints() {
+		if bl := p.bMap.Timings.GetPointAt(time).GetBaseBeatLength(); bl > 0 {
+			beatLen = math.Max(180.0, math.Min(1000.0, bl))
+		}
+	}
+	frameMs := beatLen * 0.5
+	switch name {
+	case "pippidonclear":
+		frameMs = math.Max(45.0, beatLen/float64(len(frames)))
+	case "pippidonkiai":
+		frameMs = math.Max(70.0, beatLen*0.35)
+	case "pippidonfail":
+		frameMs = math.Max(120.0, beatLen*0.65)
+	}
 	if info := skin.GetInfo(); info != nil && info.AnimationFramerate > 0 {
 		frameMs = 1000.0 / info.AnimationFramerate
-	} else if p.bMap != nil && p.bMap.Timings != nil && p.bMap.Timings.HasPoints() {
-		if bl := p.bMap.Timings.GetPointAt(time).GetBaseBeatLength(); bl > 0 {
-			frameMs = math.Max(60.0, math.Min(250.0, bl*0.5))
-		}
 	}
 
 	idx := int(math.Max(0, time)/frameMs) % len(frames)
@@ -162,11 +235,54 @@ func drawPippidon(b *batch.QuadBatch, barSplit, trackY, trackH, time, alpha floa
 		return
 	}
 
-	mascotH := trackH * 0.95
+	// Subtle beat bounce on kiai/clear matching osu!stable's lively mascot hop.
+	bounceY := 0.0
+	if name == "pippidonkiai" || name == "pippidonclear" {
+		phase := math.Mod(math.Max(0, time), beatLen) / beatLen
+		bounceY = trackH * 0.06 * math.Sin(phase*math.Pi)
+	}
+
+	mascotH := trackH * 0.96
 	mascotW := mascotH * (float64(rg.Width) / float64(rg.Height))
-	cx := barSplit * 0.55
-	cy := trackY - trackH*0.5 - mascotH*0.46
+	cx := barSplit * 0.52
+	cy := trackY - trackH*0.5 - mascotH*0.44 - bounceY
 	multimode.DrawSkinTextureFlipped(b, rg, cx-mascotW/2, cy-mascotH/2, mascotW, mascotH, false, false, shade(colWhite, alpha))
+}
+
+// drawSparks renders additive star/spark particles from Kiai, Big Note and Drumroll hits.
+func drawSparks(b *batch.QuadBatch, p *TaikoPlayer, receptorX, trackY, trackH, time, alpha float64) {
+	if len(p.sparks) == 0 {
+		return
+	}
+	clockRate := multimode.ClockRate(p.mods)
+	texName := "star2"
+	if skin.GetTexture(texName) == nil {
+		texName = "star"
+	}
+	hasTex := skin.GetTexture(texName) != nil
+
+	b.SetAdditive(true)
+	defer b.SetAdditive(false)
+	for _, s := range p.sparks {
+		age := (time - s.spawnTime) / clockRate
+		if age < 0 || age > s.life {
+			continue
+		}
+		t := age / s.life
+		fade := alpha * (1.0 - t) * (1.0 - t*0.35)
+		if fade <= 0.005 {
+			continue
+		}
+		px := receptorX + s.x*trackH
+		py := trackY + s.y*trackH
+		sz := s.size * trackH * (1.0 - 0.35*t)
+		col := shade(s.col, fade)
+		if hasTex {
+			multimode.DrawSkinTextureRot(b, texName, px, py, sz, sz, s.rot, col)
+		} else {
+			multimode.DrawCircle(b, px, py, sz*0.35, col)
+		}
+	}
 }
 
 // drawKiaiGlow lays a beat-pulsed glow over the conveyor during kiai.
@@ -726,9 +842,11 @@ func drawProgressArc(b *batch.QuadBatch, cx, cy, radius, thickness, frac float64
 	}
 }
 
-// drawFlyingNotes renders hit notes arcing up and to the right over flyDuration ms.
+// drawFlyingNotes renders hit notes arcing from the receptor straight into the
+// current top-left HP bar fill tip over flyDuration ms, with an arrival flash.
 func drawFlyingNotes(b *batch.QuadBatch, p *TaikoPlayer, receptorX, trackY, radius, width, height, time, alpha float64) {
 	clockRate := multimode.ClockRate(p.mods)
+	hpBarY := height * 0.032
 	for _, f := range p.flyNotes {
 		age := (time - f.hitTime) / clockRate
 		if age < 0 || age > flyDuration {
@@ -736,24 +854,33 @@ func drawFlyingNotes(b *batch.QuadBatch, p *TaikoPlayer, receptorX, trackY, radi
 		}
 		t := age / flyDuration
 
-		// Parabolic (quadratic gravity) arc toward the upper-right HUD.
-		x := receptorX + width*0.42*t
-		y := trackY - height*0.52*(2.0*t-t*t)
+		// osu!stable Taiko flies each hit note straight into the current HP bar tip
+		// (~4%..36% viewport width along the top scorebar).
+		hpFrac := math.Max(0, math.Min(1, f.hpAtHit))
+		targetX := width * (0.04 + 0.32*hpFrac)
+		targetY := hpBarY
+
+		easeOut := 1.0 - (1.0-t)*(1.0-t)
+		x := receptorX + (targetX-receptorX)*t
+		y := trackY + (targetY-trackY)*easeOut - height*0.04*math.Sin(t*math.Pi)
 
 		col := colDon
 		if f.isKat {
 			col = colKat
 		}
 
-		r := radius * (1.0 - 0.30*t)
+		r := radius * (1.0 - 0.35*t)
 		size := r * 2
 		texName := "taikohitcircle"
 		if f.isBig {
-			size = radius * 2.8 * (1 - 0.30*t)
+			size = radius * 2.8 * (1.0 - 0.35*t)
 			texName = "taikobigcircle"
 		}
 
-		fade := alpha * (1 - t*t*t)
+		fade := alpha
+		if t > 0.78 {
+			fade = alpha * math.Max(0, 1.0-(t-0.78)/0.22)
+		}
 		if !multimode.DrawSkinTexture(b, texName, x, y, size, size, shade(col, fade)) {
 			multimode.DrawCircle(b, x, y, r, shade(col, fade))
 			multimode.DrawRing(b, x, y, r+1.5, 2, shade(colWhite, fade*0.8))
@@ -761,17 +888,17 @@ func drawFlyingNotes(b *batch.QuadBatch, p *TaikoPlayer, receptorX, trackY, radi
 			multimode.DrawSkinTexture(b, texName+"overlay", x, y, size, size, shade(colWhite, fade))
 		}
 
-		// Arrival burst flash as the flying note hits the upper-right HP/score zone.
-		if t >= 0.80 {
-			bt := (t - 0.80) / 0.20
-			burstR := radius * (0.9 + 0.9*bt)
+		// Arrival burst flash right on the HP bar tip as the flying note impacts.
+		if t >= 0.78 {
+			bt := (t - 0.78) / 0.22
+			burstR := radius * (0.85 + 0.95*bt)
 			burstCol := colDonFlash
 			if f.isKat {
 				burstCol = colKatFlash
 			}
 			b.SetAdditive(true)
-			if !multimode.DrawSkinTexture(b, "taiko-glow", x, y, burstR*2, burstR*2, shade(burstCol, alpha*0.65*(1.0-bt))) {
-				multimode.DrawCircle(b, x, y, burstR*0.6, shade(burstCol, alpha*0.45*(1.0-bt)))
+			if !multimode.DrawSkinTexture(b, "taiko-glow", targetX, targetY, burstR*2.1, burstR*2.1, shade(burstCol, alpha*0.75*(1.0-bt))) {
+				multimode.DrawCircle(b, targetX, targetY, burstR*0.65, shade(burstCol, alpha*0.5*(1.0-bt)))
 			}
 			b.SetAdditive(false)
 		}
@@ -828,22 +955,24 @@ func drawPopups(b *batch.QuadBatch, p *TaikoPlayer, time, receptorX, trackY, tra
 			continue
 		}
 
-		// osu!stable Taiko judgement: 0..100ms EaseOut 0.6->1.1, 100..150ms 1.1->1.0, 150..350ms fade-out.
+		// osu!stable Taiko judgement: 0..80ms EaseOut 0.6->1.1, 80..120ms 1.1->1.0, 150..350ms fade-out.
 		fade := alpha
 		scale := 1.0
 		switch {
-		case age < 100.0:
-			t := age / 100.0
+		case age < popupPop:
+			t := age / popupPop
 			ease := 1.0 - (1.0-t)*(1.0-t)
 			scale = 0.6 + 0.5*ease
-		case age < 150.0:
-			t := (age - 100.0) / 50.0
+		case age < 120.0:
+			t := (age - popupPop) / (120.0 - popupPop)
 			scale = 1.1 - 0.1*t
 		default:
-			fade = alpha * math.Max(0, 1.0-(age-150.0)/(popupFade-150.0))
+			if age >= 150.0 {
+				fade = alpha * math.Max(0, 1.0-(age-150.0)/(popupFade-150.0))
+			}
 		}
 
-		y := trackY - trackH*0.55 - age*popupRise
+		y := trackY - trackH*0.52 - age*popupRise
 		col := color2.NewRGBA(pop.col.R, pop.col.G, pop.col.B, float32(math.Max(0, fade)))
 
 		if name := taikoJudgeTexture(pop.text); name != "" {
