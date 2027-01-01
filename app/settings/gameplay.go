@@ -314,23 +314,23 @@ type gameplay struct {
 }
 
 type maniaSettings struct {
-	ScrollSpeed float64 `min:"1" max:"40" tooltip:"osu!mania scroll speed. 24 ≈ 475ms visible window"`
+	ScrollSpeed float64 `label:"Scroll speed" min:"1" max:"40" format:"%.1f" tooltip:"osu!mania scroll speed. 24 ≈ 475ms visible window"`
 	Upscroll    bool    `label:"Upscroll" tooltip:"Force upscroll, overriding the skin.ini [Mania] UpsideDown value"`
 	UseSkinIni  bool    `label:"Use skin.ini [Mania] settings" tooltip:"Respect skin.ini [Mania] layout and textures"`
 
 	ScaleSpeedWithBPM bool `label:"Scale scroll speed with BPM" tooltip:"Automatically scale the scroll speed to match the current BPM"`
 
-	ColumnWidthScale float64 `min:"0.25" max:"4" tooltip:"Scales the width of all mania columns (1.0 = skin/default width)"`
-	StageOpacity     float64 `min:"0" max:"1" tooltip:"Opacity of the mania stage / column background"`
+	ColumnWidthScale float64 `label:"Column width scale" min:"0.25" max:"4" scale:"100.0" format:"%.0f%%" tooltip:"Scales the width of all mania columns (100% = skin/default width)"`
+	StageOpacity     float64 `label:"Stage opacity" min:"0" max:"1" scale:"100.0" format:"%.0f%%" tooltip:"Opacity of the mania stage / column background"`
 	ShowKeyOverlay   bool    `label:"Show key overlays" tooltip:"Show the Z/X/,/. key labels below the receptors"`
 	ShowColumnLines  bool    `label:"Show column lines" tooltip:"Show the vertical column separator lines"`
-	JudgementScale   float64 `min:"0.25" max:"3" tooltip:"Scale of the judgement graphic/text"`
-	ComboScale       float64 `min:"0.25" max:"3" tooltip:"Scale of the combo counter"`
+	JudgementScale   float64 `label:"Judgement scale" min:"0.25" max:"3" scale:"100.0" format:"%.0f%%" tooltip:"Scale of the judgement graphic/text"`
+	ComboScale       float64 `label:"Combo scale" min:"0.25" max:"3" scale:"100.0" format:"%.0f%%" tooltip:"Scale of the combo counter"`
 }
 
 type taikoSettings struct {
-	ScrollSpeedMultiplier float64 `min:"0.25" max:"4.0" label:"Scroll speed multiplier" tooltip:"Multiplier for the taiko scroll speed"`
-	PlayfieldScale        float64 `min:"0.5" max:"1.5" label:"Playfield scale" tooltip:"Scale of the taiko playfield"`
+	ScrollSpeedMultiplier float64 `min:"0.25" max:"4.0" format:"%.2fx" label:"Scroll speed multiplier" tooltip:"Multiplier for the taiko scroll speed"`
+	PlayfieldScale        float64 `min:"0.5" max:"1.5" scale:"100.0" format:"%.0f%%" label:"Playfield scale" tooltip:"Scale of the taiko playfield"`
 	ShowKiaiFlash         bool    `label:"Show kiai flash" tooltip:"Show the kiai section flash effect"`
 	ShowBarlines          bool    `label:"Show barlines" tooltip:"Show measure barlines scrolling along the track"`
 	ShowHitArcs           bool    `label:"Show hit note arcs" tooltip:"Show hit notes flying up in a parabolic arc"`
@@ -344,8 +344,8 @@ type catchSettings struct {
 	ShowCaughtFruitsOnPlate bool    `label:"Show caught fruits on plate" tooltip:"Show caught fruits piled on the catcher's plate"`
 	ShowCatcherBeam         bool    `label:"Show catcher light beam" tooltip:"Show the light beam above the catcher"`
 	ShowCatcherCombo        bool    `label:"Show combo on catcher" tooltip:"Show the colored combo counter above the catcher"`
-	FruitScale              float64 `min:"0.5" max:"2.0" label:"Fruit scale" tooltip:"Scale multiplier for falling fruits and droplets"`
-	CatcherScale            float64 `min:"0.5" max:"2.0" label:"Catcher scale" tooltip:"Scale multiplier for the catcher sprite"`
+	FruitScale              float64 `min:"0.5" max:"2.0" scale:"100.0" format:"%.0f%%" label:"Fruit scale" tooltip:"Scale multiplier for falling fruits and droplets"`
+	CatcherScale            float64 `min:"0.5" max:"2.0" scale:"100.0" format:"%.0f%%" label:"Catcher scale" tooltip:"Scale multiplier for the catcher sprite"`
 }
 
 type boundaries struct {

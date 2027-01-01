@@ -470,6 +470,15 @@ func (p *ManiaPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 		noteTex, holdTex, tailTex = ini.NoteImages, ini.NoteImagesL, ini.NoteImagesT
 		headTex = ini.NoteImagesH
 	}
+	// osu!stable skin.ini Version-based NoteBodyStyle default when unset:
+	// Version < 2.5 defaults to Stretch (0); Version >= 2.5 defaults to RepeatTop (2).
+	if bodyStyle < 0 {
+		if info := skin.GetInfo(); info != nil && info.Version < 2.5 {
+			bodyStyle = 0
+		} else {
+			bodyStyle = 2
+		}
+	}
 
 	if comboPos > 0 {
 		comboPos *= s480
@@ -574,7 +583,7 @@ func (p *ManiaPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 
 	// 4. StageHint & JudgementLine (drawn independently)
 	if rg := skin.GetTexture(stageHintTex); rg != nil && !isPlaceholderTex(rg) {
-		hintH := float64(rg.Height) * 1.44225 * s768
+		hintH := float64(rg.Height) * s768
 		for i := range spanX {
 			multimode.DrawSkinTextureFlipped(b, rg, spanX[i], hitPos-hintH/2, spanW[i], hintH, false, upscroll, color2.NewRGBA(1, 1, 1, float32(alpha)))
 		}
@@ -702,6 +711,7 @@ func (p *ManiaPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 	}
 
 	// 7. Keys & Notes (ordered by KeysUnderNotes)
+	animTime := time / multimode.ClockRate(p.mods)
 	receptorY := height
 	if upscroll {
 		receptorY = 0
@@ -719,14 +729,14 @@ func (p *ManiaPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 			if p.keyStates[c] {
 				fallbackD := "mania-key" + kind + "D"
 				texD := pickTexCol(keyTexD, c, fallbackD)
-				if !drawManiaKey(b, texD, fallbackD, x+cw/2, height, cw, time, upscroll, white) {
+				if !drawManiaKey(b, texD, fallbackD, x+cw/2, height, cw, animTime, upscroll, white) {
 					col := maniaColumnColorStyled(c, p.keyCount, splitLeft, specialStyle)
 					multimode.DrawRect(b, x, recRectY, cw, cw, color2.NewRGBA(float32(col[0]), float32(col[1]), float32(col[2]), float32(0.92*alpha)))
 				}
 			} else {
 				fallback := "mania-key" + kind
 				tex := pickTexCol(keyTex, c, fallback)
-				if !drawManiaKey(b, tex, fallback, x+cw/2, height, cw, time, upscroll, white) {
+				if !drawManiaKey(b, tex, fallback, x+cw/2, height, cw, animTime, upscroll, white) {
 					multimode.DrawRect(b, x, recRectY, cw, cw, color2.NewRGBA(0.14, 0.14, 0.18, float32(0.92*alpha)))
 					col := maniaColumnColorStyled(c, p.keyCount, splitLeft, specialStyle)
 					accentH := math.Max(2.0, cw*0.08)
@@ -779,7 +789,11 @@ func (p *ManiaPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 	clockRate := multimode.ClockRate(p.mods)
 	lightNFrames := skin.GetFrames(lightingNTex, true)
 	if len(lightNFrames) > 0 && !isPlaceholderTex(lightNFrames[0]) {
-		frameTime := math.Max(1000.0/60.0, 170.0/float64(len(lightNFrames)))
+		// osu!stable LightingN uses AnimationFramerate when > 0, else 60 FPS (16.67ms/frame).
+		frameTime := 1000.0 / 60.0
+		if info := skin.GetInfo(); info != nil && info.AnimationFramerate > 0 {
+			frameTime = 1000.0 / info.AnimationFramerate
+		}
 		dur := frameTime * float64(len(lightNFrames))
 		for c := 0; c < p.keyCount; c++ {
 			if c >= len(p.burstTimes) {
@@ -1467,8 +1481,10 @@ func (p *ManiaPlayer) drawOverlay(b *batch.QuadBatch, stageX, stageW, s768, alph
 	clockRate := multimode.ClockRate(p.mods)
 	if p.combo > 0 {
 		scaleY := 1.0
-		if age := (time - p.comboPopTime) / clockRate; age >= 0 && age < 300.0 {
-			scaleY = 1.4 - 0.4*(age/300.0)
+		// osu!stable Mania combo pop: 100ms EaseOut (1.4 -> 1.0).
+		if age := (time - p.comboPopTime) / clockRate; age >= 0 && age < 100.0 {
+			u := 1.0 - age/100.0
+			scaleY = 1.0 + 0.4*(u*u)
 		}
 		comboCol := color2.NewRGBA(1, 1, 1, float32(alpha))
 		if anyHolding {
@@ -1484,18 +1500,22 @@ func (p *ManiaPlayer) drawOverlay(b *batch.QuadBatch, stageX, stageW, s768, alph
 	}
 
 	if p.lastJudgeText != "" {
+		// osu!stable Mania judgement: 0..50ms EaseOut 0.6->1.1, 50..100ms 1.1->1.0, 140..240ms fade-out.
 		age := (time - p.lastJudgeTime) / clockRate
-		if age >= 0 && age < 220.0 {
+		if age >= 0 && age < 240.0 {
 			fade := 1.0
 			jScale := 1.0
 			switch {
-			case age < 20.0:
-				fade = 0.5 + 0.5*(age/20.0)
-				jScale = 0.8 + 0.3*(age/20.0)
-			case age < 60.0:
-				jScale = 1.1 - 0.1*((age-20.0)/40.0)
-			case age >= 180.0:
-				fade = 1.0 - (age-180.0)/40.0
+			case age < 50.0:
+				t := age / 50.0
+				ease := 1.0 - (1.0-t)*(1.0-t)
+				fade = 0.5 + 0.5*ease
+				jScale = 0.6 + 0.5*ease
+			case age < 100.0:
+				t := (age - 50.0) / 50.0
+				jScale = 1.1 - 0.1*t
+			case age >= 140.0:
+				fade = 1.0 - (age-140.0)/100.0
 			}
 			if fade > 0.001 {
 				key := maniaJudgeKey(p.lastJudgeText)

@@ -352,6 +352,7 @@ func parseSkinInfo(r io.Reader) (*SkinInfo, error) {
 	info := newDefaultInfo()
 
 	versionPresent := false
+	sliderBallFlipPresent := false
 
 	colorsI := make([]colorI, 0)
 
@@ -469,6 +470,7 @@ func parseSkinInfo(r io.Reader) (*SkinInfo, error) {
 			ParseBool(tokenized[1], tokenized[0], &info.SliderBallTint)
 		case "SliderBallFlip":
 			ParseBool(tokenized[1], tokenized[0], &info.SliderBallFlip)
+			sliderBallFlipPresent = true
 		case "HitCirclePrefix":
 			info.HitCirclePrefix = tokenized[1]
 		case "HitCircleOverlap":
@@ -512,6 +514,10 @@ func parseSkinInfo(r io.Reader) (*SkinInfo, error) {
 
 	if !versionPresent {
 		info.Version = 1.0
+	}
+	// osu!stable defaults SliderBallFlip to true on skin.ini Version >= 2.0.
+	if !sliderBallFlipPresent && info.Version >= 2.0 {
+		info.SliderBallFlip = true
 	}
 
 	if len(colorsI) > 0 {

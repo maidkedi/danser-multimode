@@ -23,14 +23,14 @@ const (
 	pfRatioW      = 512.0
 	pfScreenH     = 480.0
 	catcherPlayY  = 420.0 // osu!stable plate Y in 640x480 coordinates
-	missFade      = 150.0
+	missFade      = 250.0 // osu!stable missed fruit drop/fade duration (ms)
 	ghostLife     = 200.0
 	beamLife      = 420.0
 	beamHeight    = 0.66
 	comboYOff     = 195.0
-	comboPopLife  = 140.0
+	comboPopLife  = 300.0 // osu!stable combo pop & echo duration (ms)
 	comboPopScale = 0.25
-	comboEchoMult = 1.24
+	comboEchoMult = 1.40
 
 	// Hidden fade-out window (osu!stable catch): fruits fade smoothly from
 	// fully visible to invisible between these approach-progress values.
@@ -329,10 +329,17 @@ func (p *CatchPlayer) drawGhostTrail(b *batch.QuadBatch, pfX, catcherY, scale, t
 
 		var col color2.Color
 		if g.hyper {
+			// osu!stable HyperDash afterimages use additive blending + slight scale-out.
+			b.SetAdditive(true)
+			s := 1.0 + 0.05*(age/ghostLife)
+			cw := cSize * s
+			ch := cH * s
 			col = hyperDashAfterImageColor(a)
-		} else {
-			col = color2.NewRGBA(1, 1, 1, f32(a*0.42))
+			multimode.DrawSkinTextureFlipped(b, tex, pfX+g.x*scale-cw/2, topY-(ch-cH)*0.5, cw, ch, g.facing < 0, false, col)
+			b.SetAdditive(false)
+			continue
 		}
+		col = color2.NewRGBA(1, 1, 1, f32(a*0.42))
 		multimode.DrawSkinTextureFlipped(b, tex, pfX+g.x*scale-cSize/2, topY, cSize, cH, g.facing < 0, false, col)
 	}
 }
@@ -612,8 +619,14 @@ func (p *CatchPlayer) drawCombo(b *batch.QuadBatch, pfX, catcherY, scale, time, 
 	text := strconv.Itoa(int(p.combo))
 
 	pop := 1.0
+	echoScale := 1.0
+	echoAlpha := 0.0
 	if age := (time - p.lastCatchTime) / p.clockRate; age >= 0 && age < comboPopLife {
-		pop += comboPopScale * (1.0 - age/comboPopLife)
+		t := age / comboPopLife
+		easeOut := 1.0 - (1.0-t)*(1.0-t)
+		pop += comboPopScale * (1.0 - easeOut)
+		echoScale = 1.0 + (comboEchoMult-1.0)*easeOut
+		echoAlpha = 0.60 * (1.0 - t)
 	}
 
 	size := 34.0 * scale * pop
@@ -625,21 +638,25 @@ func (p *CatchPlayer) drawCombo(b *batch.QuadBatch, pfX, catcherY, scale, time, 
 		rawCol.B*0.45+0.55,
 		f32(alpha),
 	)
-	echo := withAlpha(rawCol, alpha*0.42)
+	echo := withAlpha(rawCol, alpha*echoAlpha)
 
 	f := skin.GetFont("combo")
 	if f == nil {
 		f = skin.GetFont("score")
 	}
 	if f == nil {
-		multimode.DrawTextCentered(b, text, cx, cy, size*comboEchoMult, echo)
+		if echoAlpha > 0.001 {
+			multimode.DrawTextCentered(b, text, cx, cy, size*echoScale, echo)
+		}
 		multimode.DrawTextCentered(b, text, cx, cy, size, col)
 		return
 	}
 
-	b.ResetTransform()
-	b.SetColorM(color2.NewL(1))
-	f.DrawOriginRotationColor(b, cx, cy, vector.Centre, size*comboEchoMult, 0, false, echo, text)
+	if echoAlpha > 0.001 {
+		b.ResetTransform()
+		b.SetColorM(color2.NewL(1))
+		f.DrawOriginRotationColor(b, cx, cy, vector.Centre, size*echoScale, 0, false, echo, text)
+	}
 	b.ResetTransform()
 	b.SetColorM(color2.NewL(1))
 	f.DrawOriginRotationColor(b, cx, cy, vector.Centre, size, 0, false, col, text)

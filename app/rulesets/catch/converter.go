@@ -109,16 +109,17 @@ func clamp(v, lo, hi float64) float64 {
 }
 
 // catchScale is LegacyRulesetExtensions.CalculateScaleFromCircleSize for catch
-// (DifficultyRange(cs, -1, 0, 1) / 2, no 1.00041 fudge).
+// using float32 arithmetic matching osu!stable.
 func catchScale(cs float64) float64 {
-	return (1.0 - 0.7*(cs-5)/5) / 2
+	s := (float32(1.0) - float32(0.7)*(float32(cs)-5.0)/5.0) / 2.0
+	return float64(s)
 }
 
-// CatcherWidth is Catcher.CalculateCatchWidth: the osu!stable catch range in
-// osu! pixels, 106.75 * (1 - 0.7*(CS-5)/5) * 0.8. The CS input is expected to
-// already carry the EZ (*0.5) and HR (min(10, *1.3)) scaling from effectiveCS.
+// CatcherWidth is Catcher.CalculateCatchWidth using float32 arithmetic matching osu!stable:
+// 106.75f * |catchScale(cs)*2| * 0.8f.
 func CatcherWidth(cs float64) float64 {
-	return catcherBaseSize * math.Abs(catchScale(cs)*2) * allowedCatchRange
+	s := float32(math.Abs(catchScale(cs) * 2.0))
+	return float64(float32(catcherBaseSize) * s * float32(allowedCatchRange))
 }
 
 // effectiveCS applies the osu!stable Catch circle-size mod scaling: EZ halves CS,

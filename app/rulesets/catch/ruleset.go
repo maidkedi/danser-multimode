@@ -267,15 +267,16 @@ func (p *CatchPlayer) keyStateHeld(f *rplpa.ReplayData) bool {
 	return k.LeftClick || k.RightClick || k.Key1 || k.Key2
 }
 
-// decodeReplay turns the raw replay frames into catcher samples.
+// decodeReplay turns the raw replay frames into catcher samples using integer
+// ms accumulation matching osu!stable .osr int32 deltas.
 func (p *CatchPlayer) decodeReplay(frames []*rplpa.ReplayData) {
 	p.replay = p.replay[:0]
-	var t float64
+	var tMs int64
 	for i, f := range frames {
 		if f == nil || f.Time == -12345 {
 			continue
 		}
-		t += float64(f.Time)
+		tMs += int64(math.Round(f.Time))
 		// osu!stable seeds two lead-in placeholder frames at (256, -500) before
 		// the negative lead-in jump; bake in their delta but skip emitting them
 		// so p.replay stays strictly monotonic for binary search.
@@ -284,8 +285,8 @@ func (p *CatchPlayer) decodeReplay(frames []*rplpa.ReplayData) {
 		}
 		// Replay timestamps are in beatmap/song time, matching o.Time and progressMsF.
 		p.replay = append(p.replay, replaySample{
-			time:    t,
-			x:       clamp(float64(f.MouseX), 0, playfieldWidth),
+			time:    float64(tMs),
+			x:       clamp(float64(float32(f.MouseX)), 0, playfieldWidth),
 			dashing: p.keyStateHeld(f),
 		})
 	}
@@ -552,7 +553,8 @@ func (p *CatchPlayer) judgeUpTo(time float64) {
 func (p *CatchPlayer) judgeFruit(o *CatchObject, cx float64, caught bool) {
 	if caught {
 		p.count300++
-		comboBonus := float64(p.combo)
+		// osu!stable ScoreV1 Catch combo bonus uses max(0, preCombo - 1).
+		comboBonus := float64(p.combo - 1)
 		if comboBonus > 0 {
 			p.score += 300 + int64(math.Floor(300.0*comboBonus*p.diffMult*p.modScoreMult/25.0))
 		} else {

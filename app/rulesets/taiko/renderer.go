@@ -17,12 +17,12 @@ import (
 var _ multimode.ModePlayer = (*TaikoPlayer)(nil)
 
 const (
-	flyDuration    = 400.0
-	hitBurstTime   = 180.0
+	flyDuration    = 500.0 // osu!stable parabolic arc duration (ms)
+	hitBurstTime   = 200.0 // osu!stable drum flash (100ms hold + 100ms fade)
 	swellClearFade = 280.0
-	popupFade      = 260.0
+	popupFade      = 350.0 // osu!stable judgement total duration (ms)
 	popupRise      = 0.015
-	popupPop       = 90.0
+	popupPop       = 100.0
 	flRadius       = 0.45
 	drumInnerRatio = 0.62
 	drumOuterRatio = 1.55
@@ -148,7 +148,9 @@ func drawPippidon(b *batch.QuadBatch, barSplit, trackY, trackH, time, alpha floa
 	}
 
 	frameMs := 120.0
-	if p.bMap != nil && p.bMap.Timings != nil && p.bMap.Timings.HasPoints() {
+	if info := skin.GetInfo(); info != nil && info.AnimationFramerate > 0 {
+		frameMs = 1000.0 / info.AnimationFramerate
+	} else if p.bMap != nil && p.bMap.Timings != nil && p.bMap.Timings.HasPoints() {
 		if bl := p.bMap.Timings.GetPointAt(time).GetBaseBeatLength(); bl > 0 {
 			frameMs = math.Max(60.0, math.Min(250.0, bl*0.5))
 		}
@@ -180,6 +182,8 @@ func drawKiaiGlow(b *batch.QuadBatch, width, barSplit, trackY, trackH, time, alp
 	}
 
 	top := trackY - trackH/2
+	b.SetAdditive(true)
+	defer b.SetAdditive(false)
 	if multimode.DrawSkinTextureRect(b, "taiko-bar-right-glow", barSplit, top, width-barSplit, trackH, shade(colWhite, alpha*(0.38+0.27*pulse))) {
 		return
 	}
@@ -269,6 +273,13 @@ func drawDrum(b *batch.QuadBatch, barSplit, drumX, trackY, trackH, radius float6
 	lKat := lKatAge >= 0 && lKatAge <= hitBurstTime
 	rKat := rKatAge >= 0 && rKatAge <= hitBurstTime
 
+	drumFlashAlpha := func(age float64) float64 {
+		// osu!stable drum half-flash: 100ms full hold + 100ms linear fade.
+		if age <= 100.0 {
+			return alpha
+		}
+		return alpha * math.Max(0, 1.0-(age-100.0)/100.0)
+	}
 	if hasBarLeft {
 		// In osu!stable, taiko-drum-outer is the RIGHT rim half (flipX=true for
 		// left Kat, false for right Kat) and taiko-drum-inner is the LEFT center
@@ -276,20 +287,16 @@ func drawDrum(b *batch.QuadBatch, barSplit, drumX, trackY, trackH, radius float6
 		// flush against the vertical center seam (drumX) so custom aspect ratios
 		// never leave a seam gap.
 		if lKat {
-			a := alpha * (1.0 - lKatAge/hitBurstTime)
-			drawDrumHalf(b, "taiko-drum-outer", drumX, top, trackH, true, true, shade(colWhite, a))
+			drawDrumHalf(b, "taiko-drum-outer", drumX, top, trackH, true, true, shade(colWhite, drumFlashAlpha(lKatAge)))
 		}
 		if rKat {
-			a := alpha * (1.0 - rKatAge/hitBurstTime)
-			drawDrumHalf(b, "taiko-drum-outer", drumX, top, trackH, false, false, shade(colWhite, a))
+			drawDrumHalf(b, "taiko-drum-outer", drumX, top, trackH, false, false, shade(colWhite, drumFlashAlpha(rKatAge)))
 		}
 		if lDon {
-			a := alpha * (1.0 - lDonAge/hitBurstTime)
-			drawDrumHalf(b, "taiko-drum-inner", drumX, top, trackH, true, false, shade(colWhite, a))
+			drawDrumHalf(b, "taiko-drum-inner", drumX, top, trackH, true, false, shade(colWhite, drumFlashAlpha(lDonAge)))
 		}
 		if rDon {
-			a := alpha * (1.0 - rDonAge/hitBurstTime)
-			drawDrumHalf(b, "taiko-drum-inner", drumX, top, trackH, false, true, shade(colWhite, a))
+			drawDrumHalf(b, "taiko-drum-inner", drumX, top, trackH, false, true, shade(colWhite, drumFlashAlpha(rDonAge)))
 		}
 		return
 	}
@@ -715,8 +722,9 @@ func drawFlyingNotes(b *batch.QuadBatch, p *TaikoPlayer, receptorX, trackY, radi
 		}
 		t := age / flyDuration
 
-		x := receptorX + width*0.34*t
-		y := trackY - height*0.44*math.Sin(t*math.Pi*0.68)
+		// Parabolic (quadratic gravity) arc toward the upper-right HUD.
+		x := receptorX + width*0.42*t
+		y := trackY - height*0.52*(2.0*t-t*t)
 
 		col := colDon
 		if f.isKat {
@@ -791,14 +799,19 @@ func drawPopups(b *batch.QuadBatch, p *TaikoPlayer, time, receptorX, trackY, tra
 			continue
 		}
 
-		fade := alpha * (1 - age/popupFade)
-		if fade < 0 {
-			fade = 0
-		}
-
+		// osu!stable Taiko judgement: 0..100ms EaseOut 0.6->1.1, 100..150ms 1.1->1.0, 150..350ms fade-out.
+		fade := alpha
 		scale := 1.0
-		if age < popupPop {
-			scale = 0.75 + 0.25*(age/popupPop)
+		switch {
+		case age < 100.0:
+			t := age / 100.0
+			ease := 1.0 - (1.0-t)*(1.0-t)
+			scale = 0.6 + 0.5*ease
+		case age < 150.0:
+			t := (age - 100.0) / 50.0
+			scale = 1.1 - 0.1*t
+		default:
+			fade = alpha * math.Max(0, 1.0-(age-150.0)/(popupFade-150.0))
 		}
 
 		y := trackY - trackH*0.55 - age*popupRise

@@ -909,7 +909,7 @@ func (l *launcher) drawSplash() {
 }
 
 func (l *launcher) drawControls() {
-	imgui.SetCursorPos(vec2(20, 88))
+	imgui.SetCursorPos(vec2(20, 98))
 	switch launcherConfig.CurrentMode {
 	case Replay:
 		l.selectReplay()
@@ -919,7 +919,7 @@ func (l *launcher) drawControls() {
 		l.showSelect()
 	}
 
-	imgui.SetCursorPos(vec2(20, 204+34))
+	imgui.SetCursorPos(vec2(20, 204+44))
 
 	w := contentRegionMax().X
 
@@ -974,22 +974,40 @@ func (l *launcher) drawControls() {
 
 		imgui.TableNextColumn()
 
-		if launcherConfig.CurrentMode == CursorDance {
-			if imgui.ButtonV("Mirrors/Tags", vec2(-1, imgui.TextLineHeight()*2)) {
-				l.openPopup(newPopupF("Difficulty adjust", popDynamic, func() {
-					drawCDMenu(l.bld)
-				}))
+		if launcherConfig.CurrentGameMode == GameModeStandard {
+			if launcherConfig.CurrentMode == CursorDance {
+				if imgui.ButtonV("Mirrors/Tags", vec2(-1, imgui.TextLineHeight()*2)) {
+					l.openPopup(newPopupF("Difficulty adjust", popDynamic, func() {
+						drawCDMenu(l.bld)
+					}))
+				}
+			}
+		} else if l.currentConfig != nil && l.currentConfig.Gameplay != nil {
+			var btnLabel, popTitle string
+			switch launcherConfig.CurrentGameMode {
+			case GameModeMania:
+				btnLabel = "Mania settings"
+				popTitle = "osu!mania settings"
+			case GameModeTaiko:
+				btnLabel = "Taiko settings"
+				popTitle = "osu!taiko settings"
+			case GameModeCatch:
+				btnLabel = "Catch settings"
+				popTitle = "osu!catch settings"
+			}
+			if btnLabel != "" && imgui.ButtonV(btnLabel, vec2(-1, imgui.TextLineHeight()*2)) {
+				pop := newPopupF(popTitle, popMedium, func() {
+					l.drawModeSettingsPopup(launcherConfig.CurrentGameMode)
+				})
+				pop.setCloseListener(func() {
+					l.syncModeSettingsToGlobal()
+					l.currentConfig.Save("", false)
+				})
+				l.openPopup(pop)
 			}
 		}
 
 		imgui.EndTable()
-	}
-
-	if launcherConfig.CurrentGameMode == GameModeMania &&
-		l.currentConfig != nil &&
-		l.currentConfig.Gameplay != nil &&
-		l.currentConfig.Gameplay.Mania != nil {
-		l.drawManiaQuickSettings(w)
 	}
 }
 
@@ -1003,57 +1021,149 @@ func clampManiaScrollSpeed(v float64) float64 {
 	return v
 }
 
-func (l *launcher) drawManiaQuickSettings(w float32) {
-	mCfg := l.currentConfig.Gameplay.Mania
+func (l *launcher) syncModeSettingsToGlobal() {
+	if l.currentConfig == nil || l.currentConfig.Gameplay == nil || settings.Gameplay == nil {
+		return
+	}
+	if l.currentConfig.Gameplay.Mania != nil && settings.Gameplay.Mania != nil {
+		*settings.Gameplay.Mania = *l.currentConfig.Gameplay.Mania
+	}
+	if l.currentConfig.Gameplay.Taiko != nil && settings.Gameplay.Taiko != nil {
+		*settings.Gameplay.Taiko = *l.currentConfig.Gameplay.Taiko
+	}
+	if l.currentConfig.Gameplay.Catch != nil && settings.Gameplay.Catch != nil {
+		*settings.Gameplay.Catch = *l.currentConfig.Gameplay.Catch
+	}
+}
 
-	imgui.Spacing()
-	imgui.SetCursorPosX(20)
-
-	imgui.PushFont(Font, 20)
-
-	changed := false
-
-	if imgui.BeginTableV("maniaquick", 2, imgui.TableFlagsSizingStretchProp, vec2(float32(w)/2, 0), -1) {
-		imgui.TableSetupColumnV("mq1", imgui.TableColumnFlagsWidthFixed, 0, imgui.ID(0))
-		imgui.TableSetupColumnV("mq2", imgui.TableColumnFlagsWidthStretch, 0, imgui.ID(1))
-
-		imgui.TableNextColumn()
-		imgui.AlignTextToFramePadding()
-		imgui.TextUnformatted("Scroll Speed:")
-
-		imgui.TableNextColumn()
-		imgui.SetNextItemWidth(-1)
-
-		speed := float32(clampManiaScrollSpeed(mCfg.ScrollSpeed))
-		if imgui.SliderFloatV("##maniascrollspeed", &speed, 1, 40, "%.1f", imgui.SliderFlagsAlwaysClamp) {
-			mCfg.ScrollSpeed = clampManiaScrollSpeed(float64(speed))
-			changed = true
-		}
-		if imgui.IsItemHovered() {
-			imgui.SetTooltip("osu!mania scroll speed (1-40). Synced with Gameplay -> osu!mania.")
-		}
-
-		imgui.EndTable()
+func (l *launcher) drawModeSettingsPopup(gm GameMode) {
+	if l.currentConfig == nil || l.currentConfig.Gameplay == nil {
+		return
 	}
 
-	imgui.SetCursorPosX(20)
-	if imgui.Checkbox("Upscroll##maniaquick", &mCfg.Upscroll) {
-		changed = true
-	}
-	imgui.SameLine()
-	if imgui.Checkbox("Scale with BPM##maniaquick", &mCfg.ScaleSpeedWithBPM) {
-		changed = true
-	}
-
-	imgui.PopFont()
-
-	if changed {
-		if settings.Gameplay != nil && settings.Gameplay.Mania != nil {
-			settings.Gameplay.Mania.ScrollSpeed = mCfg.ScrollSpeed
-			settings.Gameplay.Mania.Upscroll = mCfg.Upscroll
-			settings.Gameplay.Mania.ScaleSpeedWithBPM = mCfg.ScaleSpeedWithBPM
+	switch gm {
+	case GameModeMania:
+		mCfg := l.currentConfig.Gameplay.Mania
+		if mCfg == nil {
+			return
 		}
-		l.currentConfig.Save("", false)
+		if imgui.BeginTableV("maniaset", 2, imgui.TableFlagsSizingStretchProp, vec2(-1, 0), -1) {
+			imgui.TableSetupColumnV("ms1", imgui.TableColumnFlagsWidthFixed, 0, imgui.ID(0))
+			imgui.TableSetupColumnV("ms2", imgui.TableColumnFlagsWidthStretch, 0, imgui.ID(1))
+
+			imgui.TableNextColumn()
+			imgui.AlignTextToFramePadding()
+			imgui.TextUnformatted("Scroll speed:")
+			imgui.TableNextColumn()
+			imgui.SetNextItemWidth(-1)
+			speed := float32(clampManiaScrollSpeed(mCfg.ScrollSpeed))
+			if imgui.SliderFloatV("##maniascrollspeed", &speed, 1, 40, "%.1f", imgui.SliderFlagsAlwaysClamp) {
+				mCfg.ScrollSpeed = clampManiaScrollSpeed(float64(speed))
+			}
+
+			imgui.TableNextColumn()
+			imgui.AlignTextToFramePadding()
+			imgui.TextUnformatted("Column width:")
+			imgui.TableNextColumn()
+			imgui.SetNextItemWidth(-1)
+			colScale := float32(mCfg.ColumnWidthScale * 100)
+			if imgui.SliderFloatV("##maniacolwidth", &colScale, 25, 400, "%.0f%%", imgui.SliderFlagsAlwaysClamp) {
+				mCfg.ColumnWidthScale = float64(colScale) / 100
+			}
+
+			imgui.TableNextColumn()
+			imgui.AlignTextToFramePadding()
+			imgui.TextUnformatted("Stage opacity:")
+			imgui.TableNextColumn()
+			imgui.SetNextItemWidth(-1)
+			stageOp := float32(mCfg.StageOpacity * 100)
+			if imgui.SliderFloatV("##maniastageop", &stageOp, 0, 100, "%.0f%%", imgui.SliderFlagsAlwaysClamp) {
+				mCfg.StageOpacity = float64(stageOp) / 100
+			}
+
+			imgui.EndTable()
+		}
+		imgui.Spacing()
+		imgui.Checkbox("Upscroll##maniaset", &mCfg.Upscroll)
+		imgui.Checkbox("Scale scroll speed with BPM##maniaset", &mCfg.ScaleSpeedWithBPM)
+		imgui.Checkbox("Use skin.ini [Mania] settings##maniaset", &mCfg.UseSkinIni)
+		imgui.Checkbox("Show column lines##maniaset", &mCfg.ShowColumnLines)
+
+	case GameModeTaiko:
+		tCfg := l.currentConfig.Gameplay.Taiko
+		if tCfg == nil {
+			return
+		}
+		if imgui.BeginTableV("taikoset", 2, imgui.TableFlagsSizingStretchProp, vec2(-1, 0), -1) {
+			imgui.TableSetupColumnV("ts1", imgui.TableColumnFlagsWidthFixed, 0, imgui.ID(0))
+			imgui.TableSetupColumnV("ts2", imgui.TableColumnFlagsWidthStretch, 0, imgui.ID(1))
+
+			imgui.TableNextColumn()
+			imgui.AlignTextToFramePadding()
+			imgui.TextUnformatted("Scroll speed:")
+			imgui.TableNextColumn()
+			imgui.SetNextItemWidth(-1)
+			spd := float32(tCfg.ScrollSpeedMultiplier)
+			if imgui.SliderFloatV("##taikoscroll", &spd, 0.25, 4.0, "%.2fx", imgui.SliderFlagsAlwaysClamp) {
+				tCfg.ScrollSpeedMultiplier = float64(spd)
+			}
+
+			imgui.TableNextColumn()
+			imgui.AlignTextToFramePadding()
+			imgui.TextUnformatted("Playfield scale:")
+			imgui.TableNextColumn()
+			imgui.SetNextItemWidth(-1)
+			pf := float32(tCfg.PlayfieldScale * 100)
+			if imgui.SliderFloatV("##taikopfscale", &pf, 50, 150, "%.0f%%", imgui.SliderFlagsAlwaysClamp) {
+				tCfg.PlayfieldScale = float64(pf) / 100
+			}
+
+			imgui.EndTable()
+		}
+		imgui.Spacing()
+		imgui.Checkbox("Show kiai flash##taikoset", &tCfg.ShowKiaiFlash)
+		imgui.Checkbox("Show barlines##taikoset", &tCfg.ShowBarlines)
+		imgui.Checkbox("Show hit note arcs##taikoset", &tCfg.ShowHitArcs)
+		imgui.Checkbox("Show combo on drum##taikoset", &tCfg.ShowDrumCombo)
+		imgui.Checkbox("Show Pippidon mascot##taikoset", &tCfg.ShowPippidon)
+
+	case GameModeCatch:
+		cCfg := l.currentConfig.Gameplay.Catch
+		if cCfg == nil {
+			return
+		}
+		if imgui.BeginTableV("catchset", 2, imgui.TableFlagsSizingStretchProp, vec2(-1, 0), -1) {
+			imgui.TableSetupColumnV("cs1", imgui.TableColumnFlagsWidthFixed, 0, imgui.ID(0))
+			imgui.TableSetupColumnV("cs2", imgui.TableColumnFlagsWidthStretch, 0, imgui.ID(1))
+
+			imgui.TableNextColumn()
+			imgui.AlignTextToFramePadding()
+			imgui.TextUnformatted("Fruit scale:")
+			imgui.TableNextColumn()
+			imgui.SetNextItemWidth(-1)
+			fs := float32(cCfg.FruitScale * 100)
+			if imgui.SliderFloatV("##catchfruitscale", &fs, 50, 200, "%.0f%%", imgui.SliderFlagsAlwaysClamp) {
+				cCfg.FruitScale = float64(fs) / 100
+			}
+
+			imgui.TableNextColumn()
+			imgui.AlignTextToFramePadding()
+			imgui.TextUnformatted("Catcher scale:")
+			imgui.TableNextColumn()
+			imgui.SetNextItemWidth(-1)
+			cs := float32(cCfg.CatcherScale * 100)
+			if imgui.SliderFloatV("##catchcatcherscale", &cs, 50, 200, "%.0f%%", imgui.SliderFlagsAlwaysClamp) {
+				cCfg.CatcherScale = float64(cs) / 100
+			}
+
+			imgui.EndTable()
+		}
+		imgui.Spacing()
+		imgui.Checkbox("Show hyperdash afterimage##catchset", &cCfg.ShowHyperDashTrail)
+		imgui.Checkbox("Show hyperdash fruit aura##catchset", &cCfg.ShowHyperDashAura)
+		imgui.Checkbox("Show caught fruits on plate##catchset", &cCfg.ShowCaughtFruitsOnPlate)
+		imgui.Checkbox("Show catcher light beam##catchset", &cCfg.ShowCatcherBeam)
+		imgui.Checkbox("Show combo on catcher##catchset", &cCfg.ShowCatcherCombo)
 	}
 }
 

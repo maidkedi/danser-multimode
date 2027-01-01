@@ -107,12 +107,12 @@ func (p *ManiaPlayer) GetStrainPeaks() []float64 {
 	return p.strainPeaks
 }
 func HitWindows(od float64, mods difficulty.Modifier) (wMax, w300, w200, w100, w50, wMiss float64) {
-	wMax = 16.5
+	wMax = 16.0
 	if mods.Active(difficulty.Easy) {
-		wMax = 22.5
+		wMax = 22.0
 	}
 	if mods.Active(difficulty.HardRock) {
-		wMax = 11.4
+		wMax = 11.0
 	}
 
 	w300 = 64 - 3*od
@@ -135,6 +135,13 @@ func HitWindows(od float64, mods difficulty.Modifier) (wMax, w300, w200, w100, w
 		w50 *= 1.4
 		wMiss *= 1.4
 	}
+
+	// osu!stable truncates mania hit windows to integer milliseconds.
+	w300 = math.Floor(w300)
+	w200 = math.Floor(w200)
+	w100 = math.Floor(w100)
+	w50 = math.Floor(w50)
+	wMiss = math.Floor(wMiss)
 
 	if w300 < 1 {
 		w300 = 1
@@ -350,9 +357,17 @@ func (p *ManiaPlayer) Update(time float64) {
 	p.liveAudio = prevTime > 0 && dt >= 0 && dt < 100
 	p.lastTime = time
 
-	// osu!stable Mania hit windows are defined in beatmap time; DT/HT naturally
-	// scale real-time windows via playback speed without scaling beatmap-time deltas.
+	// osu!stable Mania hit windows are defined in real time; replay and note
+	// timestamps are in beatmap time, so scale windows by ClockRate (DT=1.5, HT=0.75).
 	wMax, w300, w200, w100, w50, wMiss := HitWindows(p.bMap.Diff.GetOD(), p.mods)
+	if rate := multimode.ClockRate(p.mods); rate != 1.0 {
+		wMax *= rate
+		w300 *= rate
+		w200 *= rate
+		w100 *= rate
+		w50 *= rate
+		wMiss *= rate
+	}
 
 	for p.inputIdx < len(p.events) && p.events[p.inputIdx].time <= time {
 		ev := p.events[p.inputIdx]

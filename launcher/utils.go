@@ -9,6 +9,7 @@ import (
 	"github.com/wieku/danser-go/framework/platform"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 )
@@ -45,22 +46,48 @@ func showMessage(typ messageType, format string, args ...any) bool {
 }
 
 func checkForUpdates(pingUpToDate bool) {
-	status, url, err := utils.CheckForUpdate()
+	if exePath, err := os.Executable(); err == nil {
+		utils.CleanupOldUpdateFiles(filepath.Dir(exePath))
+	}
+
+	status, rel, err := utils.CheckForUpdateRelease()
 
 	switch status {
 	case utils.Ignored, utils.UpToDate:
 		if pingUpToDate {
-			showMessage(mInfo, "You're using the newest version of danser.")
+			showMessage(mInfo, "You're using the newest version of danser-multimode.")
 		}
 	case utils.Failed:
-		showMessage(mError, "Can't get version from GitHub: %s", err)
+		if pingUpToDate {
+			showMessage(mError, "Can't get version from GitHub: %s", err)
+		}
 	case utils.Snapshot:
-		if showMessage(mQuestion, "You're using a snapshot version of danser.\nFor newer version of snapshots please visit the official danser discord server at: %s\n\nDo you want to go there?", url) {
-			platform.OpenURL(url)
+		if showMessage(mQuestion, "You're using a snapshot version of danser-multimode.\nCheck releases at: %s\n\nDo you want to go there?", rel.URL) {
+			platform.OpenURL(rel.URL)
 		}
 	case utils.UpdateAvailable:
-		if showMessage(mQuestion, "You're using an older version of danser.\nYou can download a newer version here: %s\n\nDo you want to go there?", url) {
-			platform.OpenURL(url)
+		if rel.AssetURL != "" {
+			if showMessage(mQuestion, "A new version (%s) of danser-multimode is available!\n\nDo you want to download and install it automatically now?", rel.Tag) {
+				exePath, exeErr := os.Executable()
+				if exeErr != nil {
+					platform.OpenURL(rel.URL)
+					return
+				}
+				installDir := filepath.Dir(exePath)
+				if updErr := utils.DownloadAndApplyUpdate(rel.AssetURL, installDir); updErr != nil {
+					if showMessage(mQuestion, "Automatic update failed: %s\n\nOpen the GitHub release page to download manually?", updErr) {
+						platform.OpenURL(rel.URL)
+					}
+					return
+				}
+				showMessage(mInfo, "Updated to %s! danser-multimode will now restart.", rel.Tag)
+				cmd := exec.Command(exePath, os.Args[1:]...)
+				cmd.Dir = installDir
+				_ = cmd.Start()
+				os.Exit(0)
+			}
+		} else if showMessage(mQuestion, "A new version (%s) of danser-multimode is available: %s\n\nDo you want to go there?", rel.Tag, rel.URL) {
+			platform.OpenURL(rel.URL)
 		}
 	}
 }

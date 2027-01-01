@@ -15,8 +15,8 @@ import (
 
 func TestManiaHitWindows(t *testing.T) {
 	wMax, w300, w200, w100, w50, wMiss := HitWindows(8, difficulty.None)
-	if wMax != 16.5 {
-		t.Fatalf("expected wMax 16.5, got %v", wMax)
+	if wMax != 16 {
+		t.Fatalf("expected wMax 16, got %v", wMax)
 	}
 	if w300 != 40 {
 		t.Fatalf("expected w300 40 at OD 8, got %v", w300)
@@ -562,15 +562,15 @@ func TestManiaHitWindowsEZHRValues(t *testing.T) {
 	dtMax, dt300, _, _, _, _ := HitWindows(8, difficulty.DoubleTime)
 	htMax, ht300, _, _, _, _ := HitWindows(8, difficulty.HalfTime)
 
-	// Base (OD 8): 300=64-24=40, 200=97-24=73, 100=127-24=103, 50=151-24=127, Miss=188-24=164.
-	if wMax != 16.5 || w300 != 40 || math.Abs(w200-73) > 1e-9 || math.Abs(w100-103) > 1e-9 || math.Abs(w50-127) > 1e-9 || math.Abs(wMiss-164) > 1e-9 {
+	// Base (OD 8): MAX=16, 300=64-24=40, 200=97-24=73, 100=127-24=103, 50=151-24=127, Miss=188-24=164.
+	if wMax != 16 || w300 != 40 || math.Abs(w200-73) > 1e-9 || math.Abs(w100-103) > 1e-9 || math.Abs(w50-127) > 1e-9 || math.Abs(wMiss-164) > 1e-9 {
 		t.Fatalf("unexpected base windows: %v %v %v %v %v %v", wMax, w300, w200, w100, w50, wMiss)
 	}
-	// EZ: *1.4, HR: /1.4.
-	if math.Abs(ez200-73*1.4) > 1e-9 || math.Abs(ez100-103*1.4) > 1e-9 || math.Abs(ez300-40*1.4) > 1e-9 || math.Abs(ez50-127*1.4) > 1e-9 || math.Abs(ezMiss-164*1.4) > 1e-9 {
+	// EZ: floor(*1.4), HR: floor(/1.4).
+	if ez200 != math.Floor(73*1.4) || ez100 != math.Floor(103*1.4) || ez300 != math.Floor(40*1.4) || ez50 != math.Floor(127*1.4) || ezMiss != math.Floor(164*1.4) {
 		t.Fatalf("unexpected EZ windows: %v %v %v", ez300, ez50, ezMiss)
 	}
-	if math.Abs(hr100-103/1.4) > 1e-9 || math.Abs(hr300-40/1.4) > 1e-9 || math.Abs(hr200-73/1.4) > 1e-9 || math.Abs(hr50-127/1.4) > 1e-9 || math.Abs(hrMiss-164/1.4) > 1e-9 {
+	if hr100 != math.Floor(103/1.4) || hr300 != math.Floor(40/1.4) || hr200 != math.Floor(73/1.4) || hr50 != math.Floor(127/1.4) || hrMiss != math.Floor(164/1.4) {
 		t.Fatalf("unexpected HR windows: %v %v %v %v", hr300, hr200, hr50, hrMiss)
 	}
 	// DT/HT change clock rate (real time), not the judgement windows themselves.
