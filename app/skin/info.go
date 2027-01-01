@@ -105,6 +105,13 @@ type ManiaKeyInfo struct {
 	NoteBodyStyle int
 	// true = upscroll
 	UpsideDown bool
+	// true = flip keys vertically when UpsideDown/upscroll (default true)
+	KeyFlipWhenUpsideDown bool
+	// true = flip notes vertically when UpsideDown/upscroll (default true)
+	NoteFlipWhenUpsideDown bool
+	// optional per-column LightingN / LightingL widths in 480p osu! coordinates
+	LightingNWidth []float64
+	LightingLWidth []float64
 	// height of the column barlines (default 1.2)
 	BarlineHeight float64
 	// true = judgement line is drawn (default true)
@@ -182,6 +189,10 @@ func newManiaKeyInfo(keys int) *ManiaKeyInfo {
 		LightFramePerSecond:     60,
 		NoteBodyStyle:           -1,
 		UpsideDown:              false,
+		KeyFlipWhenUpsideDown:   true,
+		NoteFlipWhenUpsideDown:  true,
+		LightingNWidth:          make([]float64, keys),
+		LightingLWidth:          make([]float64, keys),
 		BarlineHeight:           1.2,
 		JudgementLine:           true,
 		SplitStages:             false,
@@ -783,6 +794,28 @@ func parseManiaSetting(tokenized []string, mania *ManiaKeyInfo, maniaKeys *map[i
 	case key == "NoteBodyStyle":
 		if v, ok := parseNoteBodyStyle(value); ok {
 			mania.NoteBodyStyle = v
+		}
+	case key == "KeyFlipWhenUpsideDown":
+		ParseBool(value, key, &mania.KeyFlipWhenUpsideDown)
+	case key == "NoteFlipWhenUpsideDown":
+		ParseBool(value, key, &mania.NoteFlipWhenUpsideDown)
+	case key == "LightingNWidth":
+		for i, d := range strings.Split(value, ",") {
+			if i >= len(mania.LightingNWidth) {
+				break
+			}
+			if v, ok := safeParseFloat(d); ok {
+				mania.LightingNWidth[i] = v
+			}
+		}
+	case key == "LightingLWidth":
+		for i, d := range strings.Split(value, ",") {
+			if i >= len(mania.LightingLWidth) {
+				break
+			}
+			if v, ok := safeParseFloat(d); ok {
+				mania.LightingLWidth[i] = v
+			}
 		}
 	case key == "UpsideDown":
 		ParseBool(value, key, &mania.UpsideDown)

@@ -18,6 +18,10 @@ type ManiaNote struct {
 	EndTime     float64
 	IsHold      bool
 	HitSound    int
+	SampleSet   int
+	AdditionSet int
+	CustomIndex int
+	CustomFile  string
 	StartScroll float64
 	EndScroll   float64
 
@@ -186,6 +190,10 @@ func convertObject(o objects.IHitObject, keyCount int) *ManiaNote {
 	case *objects.HoldNote:
 		mn.IsHold = true
 		mn.HitSound = obj.HitSound
+		mn.SampleSet = obj.BasicHitSound.SampleSet
+		mn.AdditionSet = obj.BasicHitSound.AdditionSet
+		mn.CustomIndex = obj.BasicHitSound.CustomIndex
+		mn.CustomFile = obj.BasicHitSound.CustomFile
 		if t := obj.GetEndTime(); t > mn.StartTime {
 			mn.EndTime = t
 		}
@@ -193,6 +201,10 @@ func convertObject(o objects.IHitObject, keyCount int) *ManiaNote {
 	case *objects.Slider:
 		mn.Column = clampColumn(float64(obj.GetStartPosition().X), keyCount)
 		mn.HitSound = obj.HitSound
+		mn.SampleSet = obj.BasicHitSound.SampleSet
+		mn.AdditionSet = obj.BasicHitSound.AdditionSet
+		mn.CustomIndex = obj.BasicHitSound.CustomIndex
+		mn.CustomFile = obj.BasicHitSound.CustomFile
 		mn.IsHold = (obj.GetEndTime() - obj.GetStartTime()) >= 150
 		if !mn.IsHold {
 			mn.EndTime = mn.StartTime
@@ -201,6 +213,10 @@ func convertObject(o objects.IHitObject, keyCount int) *ManiaNote {
 	case *objects.Spinner:
 		mn.IsHold = true
 		mn.HitSound = obj.HitSound
+		mn.SampleSet = obj.BasicHitSound.SampleSet
+		mn.AdditionSet = obj.BasicHitSound.AdditionSet
+		mn.CustomIndex = obj.BasicHitSound.CustomIndex
+		mn.CustomFile = obj.BasicHitSound.CustomFile
 		mn.Column = keyCount / 2
 		if mn.EndTime <= mn.StartTime {
 			mn.EndTime = mn.StartTime
@@ -209,6 +225,10 @@ func convertObject(o objects.IHitObject, keyCount int) *ManiaNote {
 	case *objects.Circle:
 		// Normal tap note: nothing extra to compute.
 		mn.HitSound = obj.HitSound
+		mn.SampleSet = obj.BasicHitSound.SampleSet
+		mn.AdditionSet = obj.BasicHitSound.AdditionSet
+		mn.CustomIndex = obj.BasicHitSound.CustomIndex
+		mn.CustomFile = obj.BasicHitSound.CustomFile
 		if mn.EndTime <= mn.StartTime {
 			mn.EndTime = mn.StartTime
 		}

@@ -330,6 +330,7 @@ func addSlider(bMap *beatmap.BeatMap, s *objects.Slider, rng *LegacyRandom, colo
 		case evHead:
 			*out = append(*out, &CatchObject{Type: ObjFruit, Time: e.time, X: posXAt(e.time), ColorIndex: colorIdx, NewCombo: newCombo})
 		case evTick:
+			rng.Next() // osu!stable retrieves a random droplet rotation from the shared RNG stream
 			*out = append(*out, &CatchObject{Type: ObjDroplet, Time: e.time, X: posXAt(e.time), ColorIndex: colorIdx})
 		case evRepeat, evTail:
 			*out = append(*out, &CatchObject{Type: ObjFruit, Time: e.time, X: posXAt(e.time), ColorIndex: colorIdx})
@@ -358,7 +359,11 @@ func addSpinner(o *objects.Spinner, rng *LegacyRandom, colorIdx int, out *[]*Cat
 		return
 	}
 	for t := start; t <= end; t += spacing {
-		*out = append(*out, &CatchObject{Type: ObjBanana, Time: t, X: clamp(rng.NextRange(0, playfieldWidth), 0, playfieldWidth), ColorIndex: colorIdx})
+		x := float64(float32(rng.NextDouble() * playfieldWidth))
+		rng.Next() // osu!stable random banana type
+		rng.Next() // osu!stable random banana rotation
+		rng.Next() // osu!stable random banana colour
+		*out = append(*out, &CatchObject{Type: ObjBanana, Time: t, X: clamp(x, 0, playfieldWidth), ColorIndex: colorIdx})
 	}
 }
 

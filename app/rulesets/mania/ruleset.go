@@ -563,7 +563,7 @@ func (p *ManiaPlayer) judgeHead(col int, t float64, wMax, w300, w200, w100, w50,
 		p.hitEventSeq++
 		p.pendingHitErrors = append(p.pendingHitErrors, multimode.HitErrorEvent{Time: t, Delta: p.lastHitDelta})
 		if p.liveAudio {
-			multimode.PlayManiaHit(p.bMap, t, target.HitSound, int64(target.Index), target.Column, p.keyCount)
+			multimode.PlayManiaHitWithSample(p.bMap, t, target.HitSound, target.SampleSet, target.AdditionSet, target.CustomIndex, target.CustomFile, int64(target.Index), target.Column, p.keyCount)
 		}
 	}
 	if target.IsHold && res != judgeMiss {

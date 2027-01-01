@@ -71,7 +71,8 @@ type TaikoPlayer struct {
 	leftKatTime  float64
 	rightKatTime float64
 
-	lastBigNote    *TaikoNote
+	bigDoubleHitTime float64
+	lastBigNote      *TaikoNote
 	lastBigHitTime float64
 	lastBigIsKat   bool
 	lastBigIsLeft  bool
@@ -408,6 +409,7 @@ func (p *TaikoPlayer) handleInput(ev inputEvent) {
 		ev.time-p.lastBigHitTime >= 0 && ev.time-p.lastBigHitTime <= bonusWindow &&
 		ev.isKat == p.lastBigIsKat && ev.isLeft != p.lastBigIsLeft {
 		p.lastBigNote.DoubleHit = true
+		p.bigDoubleHitTime = ev.time
 		if p.mods.Active(difficulty.ScoreV2) {
 			p.v2Bonus += int64(300 * p.modMultiplier())
 			p.updateScoreV2()
@@ -639,6 +641,7 @@ func (p *TaikoPlayer) judgeMiss(n *TaikoNote) {
 
 	if p.lastBigNote == n {
 		p.lastBigNote = nil
+	p.bigDoubleHitTime = noDrumFlash
 	}
 
 	p.pushJudgement("Miss", colMiss, n.StartTime)
@@ -865,6 +868,7 @@ func (p *TaikoPlayer) Reset() {
 	p.rightKatTime = noDrumFlash
 
 	p.lastBigNote = nil
+	p.bigDoubleHitTime = noDrumFlash
 	p.lastBigHitTime = 0
 	p.lastBigIsKat = false
 	p.lastBigIsLeft = false

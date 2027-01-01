@@ -712,6 +712,8 @@ func (p *ManiaPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 
 	// 7. Keys & Notes (ordered by KeysUnderNotes)
 	animTime := time / multimode.ClockRate(p.mods)
+	keyFlipY := upscroll && (ini == nil || ini.KeyFlipWhenUpsideDown)
+	noteFlipY := upscroll && (ini == nil || ini.NoteFlipWhenUpsideDown)
 	receptorY := height
 	if upscroll {
 		receptorY = 0
@@ -729,14 +731,14 @@ func (p *ManiaPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 			if p.keyStates[c] {
 				fallbackD := "mania-key" + kind + "D"
 				texD := pickTexCol(keyTexD, c, fallbackD)
-				if !drawManiaKey(b, texD, fallbackD, x+cw/2, height, cw, animTime, upscroll, white) {
+				if !drawManiaKey(b, texD, fallbackD, x+cw/2, height, cw, animTime, upscroll, keyFlipY, white) {
 					col := maniaColumnColorStyled(c, p.keyCount, splitLeft, specialStyle)
 					multimode.DrawRect(b, x, recRectY, cw, cw, color2.NewRGBA(float32(col[0]), float32(col[1]), float32(col[2]), float32(0.92*alpha)))
 				}
 			} else {
 				fallback := "mania-key" + kind
 				tex := pickTexCol(keyTex, c, fallback)
-				if !drawManiaKey(b, tex, fallback, x+cw/2, height, cw, animTime, upscroll, white) {
+				if !drawManiaKey(b, tex, fallback, x+cw/2, height, cw, animTime, upscroll, keyFlipY, white) {
 					multimode.DrawRect(b, x, recRectY, cw, cw, color2.NewRGBA(0.14, 0.14, 0.18, float32(0.92*alpha)))
 					col := maniaColumnColorStyled(c, p.keyCount, splitLeft, specialStyle)
 					accentH := math.Max(2.0, cw*0.08)
@@ -765,10 +767,10 @@ func (p *ManiaPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 
 	if keysUnderNotes {
 		drawKeys()
-		p.drawNotes(b, colX, colW, height, hitPos, nowScroll, scrollWindowMs, scrollDistance, sign, alpha, noteAlpha, time, noteScaleWidthOverride, bodyStyle, splitLeft, specialStyle, upscroll, noteTex, headTex, holdTex, tailTex)
+		p.drawNotes(b, colX, colW, height, hitPos, nowScroll, scrollWindowMs, scrollDistance, sign, alpha, noteAlpha, time, animTime, noteScaleWidthOverride, bodyStyle, splitLeft, specialStyle, upscroll, noteFlipY, noteTex, headTex, holdTex, tailTex)
 		drawCovers()
 	} else {
-		p.drawNotes(b, colX, colW, height, hitPos, nowScroll, scrollWindowMs, scrollDistance, sign, alpha, noteAlpha, time, noteScaleWidthOverride, bodyStyle, splitLeft, specialStyle, upscroll, noteTex, headTex, holdTex, tailTex)
+		p.drawNotes(b, colX, colW, height, hitPos, nowScroll, scrollWindowMs, scrollDistance, sign, alpha, noteAlpha, time, animTime, noteScaleWidthOverride, bodyStyle, splitLeft, specialStyle, upscroll, noteFlipY, noteTex, headTex, holdTex, tailTex)
 		drawCovers()
 		drawKeys()
 	}
@@ -819,6 +821,10 @@ func (p *ManiaPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 			}
 			lw := float64(rg.Width) * s768
 			lh := float64(rg.Height) * s768
+			if ini != nil && c < len(ini.LightingNWidth) && ini.LightingNWidth[c] > 0 && rg.Width > 0 {
+				lw = ini.LightingNWidth[c] * s480
+				lh = lw * (float64(rg.Height) / float64(rg.Width))
+			}
 			b.SetAdditive(true)
 			multimode.DrawSkinTextureFlipped(b, rg, colX[c]+colW[c]/2-lw/2, hitPos-lh/2, lw, lh, false, upscroll, color2.NewRGBA(1, 1, 1, float32(0.85*fade*alpha)))
 			b.SetAdditive(false)
@@ -836,14 +842,18 @@ func (p *ManiaPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 
 	lightLFrames := skin.GetFrames(lightingLTex, true)
 	if anyHolding && len(lightLFrames) > 0 && !isPlaceholderTex(lightLFrames[0]) {
-		rg := resolveAnimFrame(lightLFrames, time, skinFrameTime(len(lightLFrames)))
+		rg := resolveAnimFrame(lightLFrames, animTime, skinFrameTime(len(lightLFrames)))
 		if rg != nil && !isPlaceholderTex(rg) {
-			lw := float64(rg.Width) * s768
-			lh := float64(rg.Height) * s768
 			b.SetAdditive(true)
 			for c := 0; c < p.keyCount; c++ {
 				if !holdingCols[c] {
 					continue
+				}
+				lw := float64(rg.Width) * s768
+				lh := float64(rg.Height) * s768
+				if ini != nil && c < len(ini.LightingLWidth) && ini.LightingLWidth[c] > 0 && rg.Width > 0 {
+					lw = ini.LightingLWidth[c] * s480
+					lh = lw * (float64(rg.Height) / float64(rg.Width))
 				}
 				multimode.DrawSkinTextureFlipped(b, rg, colX[c]+colW[c]/2-lw/2, hitPos-lh/2, lw, lh, false, upscroll, color2.NewRGBA(1, 1, 1, float32(0.85*alpha)))
 			}
@@ -959,7 +969,7 @@ func (p *ManiaPlayer) drawHPBar(b *batch.QuadBatch, stageX, stageW, height, s480
 	}
 }
 
-func drawManiaKey(b *batch.QuadBatch, name, fallback string, cx, screenH, cw, time float64, upscroll bool, col color2.Color) bool {
+func drawManiaKey(b *batch.QuadBatch, name, fallback string, cx, screenH, cw, time float64, upscroll, flipY bool, col color2.Color) bool {
 	tryDrawKey := func(texName string) bool {
 		if texName == "" {
 			return false
@@ -971,11 +981,16 @@ func drawManiaKey(b *batch.QuadBatch, name, fallback string, cx, screenH, cw, ti
 				if upscroll {
 					y = 0
 				}
-				return multimode.DrawSkinTextureFlipped(b, rg, cx-cw/2, y, cw, h, false, upscroll, col)
+				return multimode.DrawSkinTextureFlipped(b, rg, cx-cw/2, y, cw, h, false, flipY, col)
 			}
 		}
-		if multimode.DrawSkinTextureManiaKey(b, texName, cx, screenH, cw, upscroll, col) {
-			return true
+		if rg := skin.GetTexture(texName); rg != nil && rg.Width > 0 && rg.Height > 0 {
+			h := float64(rg.Height) * (screenH / 768.0)
+			y := screenH - h
+			if upscroll {
+				y = 0
+			}
+			return multimode.DrawSkinTextureFlipped(b, rg, cx-cw/2, y, cw, h, false, flipY, col)
 		}
 		if frames := skin.GetFrames(texName, false); len(frames) > 0 {
 			if rg := resolveAnimFrame(frames, time, skinFrameTime(len(frames))); rg != nil && rg.Width > 0 && rg.Height > 0 {
@@ -984,7 +999,7 @@ func drawManiaKey(b *batch.QuadBatch, name, fallback string, cx, screenH, cw, ti
 				if upscroll {
 					y = 0
 				}
-				return multimode.DrawSkinTextureFlipped(b, rg, cx-cw/2, y, cw, h, false, upscroll, col)
+				return multimode.DrawSkinTextureFlipped(b, rg, cx-cw/2, y, cw, h, false, flipY, col)
 			}
 		}
 		return false
@@ -1158,7 +1173,7 @@ func drawLNBody(b *batch.QuadBatch, holdRg *texture.TextureRegion, x, topY, cw, 
 	}
 }
 
-func (p *ManiaPlayer) drawNotes(b *batch.QuadBatch, colX, colW []float64, height, hitY, nowScroll, scrollWindowMs, scrollDistance, sign, alpha, noteAlpha, time, noteScaleWidthOverride float64, bodyStyle, splitLeft, specialStyle int, upscroll bool, noteTex, headTex, holdTex, tailTex []string) {
+func (p *ManiaPlayer) drawNotes(b *batch.QuadBatch, colX, colW []float64, height, hitY, nowScroll, scrollWindowMs, scrollDistance, sign, alpha, noteAlpha, time, animTime, noteScaleWidthOverride float64, bodyStyle, splitLeft, specialStyle int, upscroll, noteFlipY bool, noteTex, headTex, holdTex, tailTex []string) {
 	noteFrameCache := make([][]*texture.TextureRegion, p.keyCount)
 	headFrameCache := make([][]*texture.TextureRegion, p.keyCount)
 	holdFrameCache := make([][]*texture.TextureRegion, p.keyCount)
@@ -1203,14 +1218,14 @@ func (p *ManiaPlayer) drawNotes(b *batch.QuadBatch, colX, colW []float64, height
 			c := color2.NewRGBA(float32(col[0]), float32(col[1]), float32(col[2]), float32(0.92*a*alpha))
 			white := color2.NewRGBA(1, 1, 1, float32(a*alpha))
 			frames := noteFrameCache[n.Column]
-			rg := resolveAnimFrame(frames, time, skinFrameTime(len(frames)))
+			rg := resolveAnimFrame(frames, animTime, skinFrameTime(len(frames)))
 			if rg != nil && !isPlaceholderTex(rg) {
 				nh := noteHeightFor(rg, cw)
 				ny := y - nh
 				if upscroll {
 					ny = y
 				}
-				multimode.DrawSkinTextureFlipped(b, rg, x, ny, cw, nh, false, upscroll, white)
+				multimode.DrawSkinTextureFlipped(b, rg, x, ny, cw, nh, false, noteFlipY, white)
 			} else if rg == nil {
 				ny := y - maniaNoteHeight
 				if upscroll {

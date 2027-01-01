@@ -182,7 +182,7 @@ func (p *CatchPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 	p.drawGhostTrail(b, pfX, catcherY, scale, time, alpha)
 	p.drawCatcherBeam(b, pfX, catcherY, height, scale, time, alpha)
 	p.drawCatcher(b, pfX, catcherY, scale, time, alpha)
-	p.drawPlateFruits(b, pfX, catcherY, scale, alpha)
+	p.drawPlateFruits(b, pfX, catcherY, scale, time, alpha)
 	p.drawParticles(b, pfX, catcherY, scale, alpha)
 	p.drawObjects(b, pfX, pfY, catcherY, scale, time, alpha)
 	p.drawCombo(b, pfX, catcherY, scale, time, alpha)
@@ -224,7 +224,31 @@ func (p *CatchPlayer) drawObjects(b *batch.QuadBatch, pfX, pfY, catcherY, scale,
 			if a <= 0 {
 				continue
 			}
-			y += missAge * scale * 0.6
+			// osu!stable missed fruits accelerate downward with gravity, spin, and darken.
+			y += (0.28*missAge + 0.0018*missAge*missAge) * scale
+			oRotExtra := missAge * 0.006
+			if o.Index%2 == 0 {
+				oRotExtra = -oRotExtra
+			}
+			dark := float32(0.45 + 0.55*(1.0-missAge/missFade))
+			x := pfX + o.X*scale
+			idx := paletteIndex(o.ColorIndex)
+			col := fruitColorAt(o.ColorIndex, a)
+			col = color2.NewRGBA(col.R*dark, col.G*dark, col.B*dark, col.A)
+			switch o.Type {
+			case ObjFruit:
+				drawFruitSkinRot(b, fruitTextures[idx], x, y, fruitD, o.Rotation+oRotExtra, col, a, false, 2*scale)
+			case ObjDroplet:
+				drawFruitSkinRot(b, "fruit-drop", x, y, fruitD*0.52, o.Rotation+oRotExtra, col, a, false, 1.5*scale)
+			case ObjTinyDroplet:
+				drawFruitSkinRot(b, "fruit-drop", x, y, fruitD*0.28, o.Rotation+oRotExtra, withAlpha(col, a*0.85), a*0.85, false, 1.0*scale)
+			case ObjBanana:
+				bd := fruitD * 0.90 * bananaFallScale(1.0, o.ScaleMult)
+				gold := bananaTintAt(o.ColorIndex, a)
+				gold = color2.NewRGBA(gold.R*dark, gold.G*dark, gold.B*dark, gold.A)
+				drawFruitSkinRot(b, "fruit-bananas", x, y, bd, o.Rotation+o.SpinRate+oRotExtra, gold, a, false, 1.5*scale)
+			}
+			continue
 		}
 
 		// Hidden fades fruits out smoothly as they approach the catcher.
@@ -353,7 +377,10 @@ func (p *CatchPlayer) drawCatcherBeam(b *batch.QuadBatch, pfX, catcherY, height,
 	if len(p.beams) == 0 {
 		return
 	}
-	rg := getCatchBeamRegion()
+	rg := skin.GetTexture("lighting")
+	if rg == nil || rg.Width <= 4 || rg.Height <= 4 {
+		rg = getCatchBeamRegion()
+	}
 	if rg == nil {
 		return
 	}
@@ -539,8 +566,9 @@ func catchFlashlightRadius(combo int64) float64 {
 	}
 }
 
-// drawPlateFruits draws caught fruits stacked at their actual catch X offsets on the plate.
-func (p *CatchPlayer) drawPlateFruits(b *batch.QuadBatch, pfX, catcherY, scale, alpha float64) {
+// drawPlateFruits draws caught fruits stacked at their actual catch X offsets on the plate,
+// with a brief osu!stable landing settle bounce over the first 110ms.
+func (p *CatchPlayer) drawPlateFruits(b *batch.QuadBatch, pfX, catcherY, scale, time, alpha float64) {
 	if settings.Gameplay.Catch != nil && !settings.Gameplay.Catch.ShowCaughtFruitsOnPlate {
 		return
 	}
@@ -560,10 +588,17 @@ func (p *CatchPlayer) drawPlateFruits(b *batch.QuadBatch, pfX, catcherY, scale, 
 			name = "fruit-drop"
 			d = fruitD * 0.55
 		}
+		bounceScale := 1.0
+		bounceY := 0.0
+		if age := (time - o.CatchTime) / p.clockRate; age >= 0 && age < 110.0 {
+			u := 1.0 - age/110.0
+			bounceScale = 1.0 + 0.18*(u*u)
+			bounceY = 6.0 * scale * (u * u)
+		}
 		px := cx + o.CatchOffsetX*scale
 		// Rest the fruit cleanly ON TOP of the plate surface, stacking overlapping fruits upward.
-		py := catcherY - d*0.38 - o.CatchOffsetY*scale
-		drawFruitSkinRot(b, name, px, py, d, o.Rotation, fruitColorAt(o.ColorIndex, alpha), alpha, o.HyperDash && showAura, 1.2*scale)
+		py := catcherY - d*0.38 - o.CatchOffsetY*scale - bounceY
+		drawFruitSkinRot(b, name, px, py, d*bounceScale, o.Rotation, fruitColorAt(o.ColorIndex, alpha), alpha, o.HyperDash && showAura, 1.2*scale)
 	}
 }
 

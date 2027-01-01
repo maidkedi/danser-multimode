@@ -18,8 +18,11 @@ func NewHoldNote(data []string) *HoldNote {
 	}
 
 	if len(data) > 5 {
-		endTime, _, _ := strings.Cut(data[5], ":")
+		endTime, rest, ok := strings.Cut(data[5], ":")
 		hn.EndTime, _ = strconv.ParseFloat(endTime, 64)
+		if ok && rest != "" {
+			hn.BasicHitSound = parseExtras([]string{rest}, 0)
+		}
 	}
 
 	return hn

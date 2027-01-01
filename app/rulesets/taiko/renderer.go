@@ -351,6 +351,20 @@ func drawReceptor(b *batch.QuadBatch, receptorX, trackY, radius float64, p *Taik
 	}
 
 	clockRate := multimode.ClockRate(p.mods)
+	// Big Note double-hit expanding ring flash (220ms EaseOut).
+	if bigAge := (time - p.bigDoubleHitTime) / clockRate; bigAge >= 0 && bigAge < 220.0 {
+		bt := bigAge / 220.0
+		bease := 1.0 - (1.0-bt)*(1.0-bt)
+		ringR := radius * (1.2 + 1.1*bease)
+		ringCol := colDonFlash
+		if p.lastBigIsKat {
+			ringCol = colKatFlash
+		}
+		b.SetAdditive(true)
+		multimode.DrawRing(b, receptorX, trackY, ringR, 5.0*(1.0-bt), shade(ringCol, alpha*0.85*(1.0-bt)))
+		b.SetAdditive(false)
+	}
+
 	lastHit := maxTime(p.leftDonTime, p.rightDonTime, p.leftKatTime, p.rightKatTime)
 	age := (time - lastHit) / clockRate
 	if age < 0 || age > hitBurstTime {
@@ -745,6 +759,21 @@ func drawFlyingNotes(b *batch.QuadBatch, p *TaikoPlayer, receptorX, trackY, radi
 			multimode.DrawRing(b, x, y, r+1.5, 2, shade(colWhite, fade*0.8))
 		} else {
 			multimode.DrawSkinTexture(b, texName+"overlay", x, y, size, size, shade(colWhite, fade))
+		}
+
+		// Arrival burst flash as the flying note hits the upper-right HP/score zone.
+		if t >= 0.80 {
+			bt := (t - 0.80) / 0.20
+			burstR := radius * (0.9 + 0.9*bt)
+			burstCol := colDonFlash
+			if f.isKat {
+				burstCol = colKatFlash
+			}
+			b.SetAdditive(true)
+			if !multimode.DrawSkinTexture(b, "taiko-glow", x, y, burstR*2, burstR*2, shade(burstCol, alpha*0.65*(1.0-bt))) {
+				multimode.DrawCircle(b, x, y, burstR*0.6, shade(burstCol, alpha*0.45*(1.0-bt)))
+			}
+			b.SetAdditive(false)
 		}
 	}
 }
