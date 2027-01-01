@@ -580,11 +580,12 @@ func (p *CatchPlayer) judgeUpTo(time float64) {
 				p.countGeki++
 				p.score += 1100
 				p.pushBeam(o.X, o.ColorIndex, true, p.combo, p.kiaiActive(o.Time), o.Time)
+				p.pushPile(o)
 				if p.kiaiActive(o.Time) {
 					p.spawnKiaiSparks(o.X, o.ColorIndex, true, o.Time, 2)
 				}
 			}
-			// Banana shower end: the last banana of this spinner explodes.
+			// Banana shower end: scatter stacked bananas off the plate.
 			if p.nextIdx+1 >= len(p.objects) || p.objects[p.nextIdx+1].Type != ObjBanana {
 				p.bananaShowerEnd(o.Time)
 			}
@@ -765,9 +766,20 @@ func (p *CatchPlayer) burstPlate(t float64) {
 	p.pile = p.pile[:len(p.pile)-1]
 }
 
-// bananaShowerEnd explodes the leftover banana shower debris at time t.
+// bananaShowerEnd scatters any bananas stacked on the plate (plus leftover shower debris) at time t.
 func (p *CatchPlayer) bananaShowerEnd(t float64) {
-	for i := 0; i < bananaShowerPops; i++ {
+	kept := p.pile[:0]
+	scattered := 0
+	for _, o := range p.pile {
+		if o.Type == ObjBanana {
+			p.spawnParticle(o, t, p.catcherX, scattered, true)
+			scattered++
+		} else {
+			kept = append(kept, o)
+		}
+	}
+	p.pile = kept
+	for i := scattered; i < bananaShowerPops; i++ {
 		dir := 1.0
 		if i%2 == 0 {
 			dir = -1.0

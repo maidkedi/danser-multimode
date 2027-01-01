@@ -507,31 +507,25 @@ func (p *TaikoPlayer) handleInput(ev inputEvent) {
 			}
 			return
 		}
-		maxRollTicks := len(n.Ticks)
-		if maxRollTicks < 1 {
-			maxRollTicks = 1
+		n.Hits++
+		n.HitTime = ev.time
+		rollScore := 300.0
+		if n.IsBig {
+			rollScore = 600.0
 		}
-		if n.Hits < maxRollTicks {
-			n.Hits++
-			n.HitTime = ev.time
-			rollScore := 300.0
-			if n.IsBig {
-				rollScore = 600.0
-			}
-			rollPts := int64(math.Floor(rollScore * kiai * p.modMultiplier()))
-			if p.mods.Active(difficulty.ScoreV2) {
-				p.v2Bonus += rollPts
-				p.updateScoreV2()
-			} else {
-				p.score += rollPts
-			}
-			p.addHP(0.005)
-			p.flyNotes = append(p.flyNotes, flyNote{isKat: ev.isKat, isBig: n.IsBig, hitTime: ev.time, hpAtHit: p.hp})
-			if len(p.flyNotes) > 48 {
-				p.flyNotes = p.flyNotes[len(p.flyNotes)-48:]
-			}
-			p.spawnHitSparks(ev.time, ev.isKat, n.IsBig, true)
+		rollPts := int64(math.Floor(rollScore * kiai * p.modMultiplier()))
+		if p.mods.Active(difficulty.ScoreV2) {
+			p.v2Bonus += rollPts
+			p.updateScoreV2()
+		} else {
+			p.score += rollPts
 		}
+		p.addHP(0.005)
+		p.flyNotes = append(p.flyNotes, flyNote{isKat: ev.isKat, isBig: n.IsBig, hitTime: ev.time, hpAtHit: p.hp})
+		if len(p.flyNotes) > 48 {
+			p.flyNotes = p.flyNotes[len(p.flyNotes)-48:]
+		}
+		p.spawnHitSparks(ev.time, ev.isKat, n.IsBig, true)
 		if p.liveAudio {
 			multimode.PlayTaikoHit(p.bMap, ev.time, ev.isKat, n.IsBig, int64(n.Index))
 		}

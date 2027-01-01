@@ -97,6 +97,7 @@ func (p *TaikoPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 
 	scrollScale := speedMult * (height / 480.0)
 
+	drawTaikoTopBanner(b, width, trackY, trackH, time, alpha, p)
 	if showPippidon {
 		drawClearFlower(b, barSplit, trackY, trackH, time, alpha, p)
 		drawPippidon(b, barSplit, trackY, trackH, time, alpha, p)
@@ -133,6 +134,36 @@ func pippidonState(failed, kiai bool, hp float64) string {
 		return "pippidonclear"
 	default:
 		return "pippidonidle"
+	}
+}
+
+// drawTaikoTopBanner renders the scrolling osu!stable upper playfield strip
+// (taiko-slider / taiko-slider-fail) directly above the conveyor, brightening during Kiai.
+func drawTaikoTopBanner(b *batch.QuadBatch, width, trackY, trackH, time, alpha float64, p *TaikoPlayer) {
+	texName := "taiko-slider"
+	if p.failed && skin.GetTexture("taiko-slider-fail") != nil {
+		texName = "taiko-slider-fail"
+	}
+	rg := skin.GetTexture(texName)
+	if rg == nil || rg.Width <= 2 || rg.Height <= 2 {
+		return
+	}
+
+	bannerH := trackH * 0.78
+	tileW := bannerH * (float64(rg.Width) / float64(rg.Height))
+	if tileW <= 1 {
+		return
+	}
+	topY := trackY - trackH*0.5 - bannerH
+	clockRate := multimode.ClockRate(p.mods)
+	scrollPx := math.Mod(math.Max(0, (time/clockRate)*0.045*(bannerH/100.0)), tileW)
+	bannerAlpha := alpha * 0.72
+	if p.isKiaiAt(time) {
+		bannerAlpha = alpha * 0.92
+	}
+	col := shade(colWhite, bannerAlpha)
+	for x := -scrollPx; x < width; x += tileW {
+		multimode.DrawSkinTextureFlipped(b, rg, x, topY, tileW+0.5, bannerH, false, false, col)
 	}
 }
 
@@ -783,22 +814,23 @@ func drawSwellActive(b *batch.QuadBatch, n *TaikoNote, time, width, height, alph
 	}
 	drawProgressArc(b, cx, cy, spinSize*0.30, 6.0, hitFrac, shade(ringCol, alpha*0.92))
 
-	// Remaining hit count centered inside the spinner.
+	// Remaining hit count positioned cleanly below the spinner hub (osu!stable Taiko layout).
 	rem := required - n.Hits
 	if rem < 0 {
 		rem = 0
 	}
 	remText := strconv.Itoa(rem)
+	numY := cy + spinSize*0.36
 	if f := skin.GetFont("score"); f != nil {
 		numSize := height * 0.085 * hitKick
 		b.ResetTransform()
 		b.SetColorM(color2.NewL(1))
-		f.DrawOriginRotationColor(b, cx+3, cy+3, vector.Centre, numSize, 0, false, shade(colBlack, alpha*0.75), remText)
+		f.DrawOriginRotationColor(b, cx+3, numY+3, vector.Centre, numSize, 0, false, shade(colBlack, alpha*0.75), remText)
 		b.ResetTransform()
 		b.SetColorM(color2.NewL(1))
-		f.DrawOriginRotationColor(b, cx, cy, vector.Centre, numSize, 0, false, shade(colWhite, alpha), remText)
+		f.DrawOriginRotationColor(b, cx, numY, vector.Centre, numSize, 0, false, shade(colWhite, alpha), remText)
 	} else {
-		multimode.DrawTextCentered(b, remText, cx, cy, height*0.09*hitKick, shade(colWhite, alpha))
+		multimode.DrawTextCentered(b, remText, cx, numY, height*0.09*hitKick, shade(colWhite, alpha))
 	}
 }
 

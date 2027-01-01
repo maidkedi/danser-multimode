@@ -791,9 +791,13 @@ func (p *ManiaPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 	// 9. LightingN (non-miss hits only) & LightingL (while holding LN)
 	clockRate := multimode.ClockRate(p.mods)
 	holdingCols := make([]bool, p.keyCount)
+	holdingStart := make([]float64, p.keyCount)
 	anyHolding := false
 	for _, n := range p.notes {
 		if n.IsHold && n.Holding && !n.TailJudged && n.Column >= 0 && n.Column < p.keyCount {
+			if !holdingCols[n.Column] || n.StartTime > holdingStart[n.Column] {
+				holdingStart[n.Column] = n.StartTime
+			}
 			holdingCols[n.Column] = true
 			anyHolding = true
 		}
@@ -860,28 +864,30 @@ func (p *ManiaPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 
 	lightLFrames := skin.GetFrames(lightingLTex, true)
 	if anyHolding && len(lightLFrames) > 0 && !isPlaceholderTex(lightLFrames[0]) {
-		rg := resolveAnimFrame(lightLFrames, animTime, lightFrameTime)
-		if rg != nil && !isPlaceholderTex(rg) {
-			// Subtle pulse for single-frame LightingL so held LNs still feel alive.
+		b.SetAdditive(true)
+		for c := 0; c < p.keyCount; c++ {
+			if !holdingCols[c] {
+				continue
+			}
+			// Independent per-column hold animation phase starting from each LN's press/start time.
+			colHoldAge := math.Max(0, (time-holdingStart[c])/clockRate)
+			rg := resolveAnimFrame(lightLFrames, colHoldAge, lightFrameTime)
+			if rg == nil || isPlaceholderTex(rg) {
+				continue
+			}
 			lScale := 1.0
 			if len(lightLFrames) == 1 {
-				lScale = 0.96 + 0.08*math.Sin(animTime*0.025)
+				lScale = 0.96 + 0.08*math.Sin(colHoldAge*0.025)
 			}
-			b.SetAdditive(true)
-			for c := 0; c < p.keyCount; c++ {
-				if !holdingCols[c] {
-					continue
-				}
-				lw := float64(rg.Width) * s768 * lScale
-				lh := float64(rg.Height) * s768 * lScale
-				if ini != nil && c < len(ini.LightingLWidth) && ini.LightingLWidth[c] > 0 && rg.Width > 0 {
-					lw = ini.LightingLWidth[c] * s480 * lScale
-					lh = lw * (float64(rg.Height) / float64(rg.Width))
-				}
-				multimode.DrawSkinTextureFlipped(b, rg, colX[c]+colW[c]/2-lw/2, hitPos-lh/2, lw, lh, false, upscroll, color2.NewRGBA(1, 1, 1, float32(0.80*alpha)))
+			lw := float64(rg.Width) * s768 * lScale
+			lh := float64(rg.Height) * s768 * lScale
+			if ini != nil && c < len(ini.LightingLWidth) && ini.LightingLWidth[c] > 0 && rg.Width > 0 {
+				lw = ini.LightingLWidth[c] * s480 * lScale
+				lh = lw * (float64(rg.Height) / float64(rg.Width))
 			}
-			b.SetAdditive(false)
+			multimode.DrawSkinTextureFlipped(b, rg, colX[c]+colW[c]/2-lw/2, hitPos-lh/2, lw, lh, false, upscroll, color2.NewRGBA(1, 1, 1, float32(0.80*alpha)))
 		}
+		b.SetAdditive(false)
 	}
 
 	// 10. Vertical HP Bar on right of stage

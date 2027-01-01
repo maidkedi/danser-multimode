@@ -595,9 +595,14 @@ func (p *CatchPlayer) drawPlateFruits(b *batch.QuadBatch, pfX, catcherY, scale, 
 		o := p.pile[i]
 		name := fruitTextures[paletteIndex(o.ColorIndex)]
 		d := fruitD
+		col := fruitColorAt(o.ColorIndex, alpha)
 		if o.Type == ObjDroplet {
 			name = "fruit-drop"
 			d = fruitD * 0.55
+		} else if o.Type == ObjBanana {
+			name = "fruit-bananas"
+			d = fruitD * 0.85
+			col = bananaTintAt(o.ColorIndex, alpha)
 		}
 		bounceScale := 1.0
 		bounceY := 0.0
@@ -611,7 +616,7 @@ func (p *CatchPlayer) drawPlateFruits(b *batch.QuadBatch, pfX, catcherY, scale, 
 		px := cx + (o.CatchOffsetX+p.pileSway*swayFactor)*scale
 		// Rest the fruit cleanly ON TOP of the plate surface, stacking overlapping fruits upward.
 		py := catcherY - d*0.38 - o.CatchOffsetY*scale - bounceY
-		drawFruitSkinRot(b, name, px, py, d*bounceScale, o.Rotation+p.pileSway*0.012*swayFactor, fruitColorAt(o.ColorIndex, alpha), alpha, o.HyperDash && showAura, 1.2*scale)
+		drawFruitSkinRot(b, name, px, py, d*bounceScale, o.Rotation+p.pileSway*0.012*swayFactor, col, alpha, o.HyperDash && showAura, 1.2*scale)
 	}
 }
 

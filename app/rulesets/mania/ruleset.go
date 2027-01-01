@@ -568,7 +568,7 @@ func (p *ManiaPlayer) judgeHead(col int, t float64, wMax, w300, w200, w100, w50,
 	}
 	if target.IsHold && res != judgeMiss {
 		target.Holding = true
-		p.nextTick[target.Index] = target.StartTime + 100.0
+		p.nextTick[target.Index] = t + 100.0
 	}
 }
 
