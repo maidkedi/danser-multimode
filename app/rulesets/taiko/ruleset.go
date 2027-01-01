@@ -115,9 +115,10 @@ type TaikoPlayer struct {
 	popups           []judgementPopup
 	flyNotes         []flyNote
 	sparks           []taikoSpark
-	wasClear         bool
-	clearToggleTime  float64
-	lastKiaiSpark    float64
+	wasClear           bool
+	clearToggleTime    float64
+	comboMilestoneTime float64
+	lastKiaiSpark      float64
 	lastHitTime      float64
 	lastHitDelta     float64
 	hitEventSeq      int64
@@ -643,6 +644,9 @@ func (p *TaikoPlayer) judgeHit(n *TaikoNote, result int, evTime float64, isKat, 
 	if p.combo > p.maxCombo {
 		p.maxCombo = p.combo
 	}
+	if isComboMilestone(p.combo) {
+		p.comboMilestoneTime = evTime
+	}
 
 	if result == 300 {
 		p.count300++
@@ -903,7 +907,7 @@ func (p *TaikoPlayer) Reset() {
 
 	p.lastBigNote = nil
 	p.bigDoubleHitTime = noDrumFlash
-	p.lastBigHitTime = 0
+	p.lastBigHitTime = noDrumFlash
 	p.lastBigIsKat = false
 	p.lastBigIsLeft = false
 	p.lastBigScore = 0
@@ -932,6 +936,7 @@ func (p *TaikoPlayer) Reset() {
 	p.sparks = p.sparks[:0]
 	p.wasClear = false
 	p.clearToggleTime = noDrumFlash
+	p.comboMilestoneTime = noDrumFlash
 	p.lastKiaiSpark = noDrumFlash
 	p.lastHitTime = 0
 	p.lastHitDelta = 0

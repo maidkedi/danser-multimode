@@ -130,10 +130,12 @@ type CatchPlayer struct {
 	particles []fruitParticle
 	sparks    []kiaiSpark
 
-	// catcherVx / pileSway drive subtle horizontal inertia sway of the stacked
-	// fruit pile when the catcher rapidly changes direction.
+	// catcherVx / pileSway / catcherTilt / hyperGlow drive subtle visual polish
+	// (plate inertia sway, damped horizontal lean, and smooth HyperDash glow).
 	catcherVx     float64
 	pileSway      float64
+	catcherTilt   float64
+	hyperGlow     float64
 	lastKiaiSpark float64
 
 	// clockRate is the DT/NC/HT timing multiplier; object and replay times stay
@@ -451,16 +453,39 @@ func (p *CatchPlayer) Update(time float64) {
 	realDt := dt / p.clockRate
 	p.liveAudio = p.lastTime > 0 && realDt >= 0 && realDt < 100
 
-	// Subtle horizontal pile inertia sway when catcher accelerates or reverses direction.
+	// Subtle horizontal pile inertia sway & damped catcher lean when accelerating/turning.
 	if realDt > 0.1 && realDt < 100 {
 		vx := dx / realDt
 		accel := vx - p.catcherVx
 		p.catcherVx = vx
 		p.pileSway = clamp(p.pileSway-accel*5.5, -10.0, 10.0)
 		p.pileSway *= math.Exp(-realDt / 85.0)
+
+		targetTilt := clamp(vx*0.042, -0.048, 0.048)
+		tiltAlpha := 1.0 - math.Exp(-realDt/45.0)
+		p.catcherTilt += (targetTilt - p.catcherTilt) * tiltAlpha
 	} else if realDt >= 100 {
 		p.catcherVx = 0
 		p.pileSway = 0
+		p.catcherTilt = 0
+	}
+
+	// Smooth HyperDash glow envelope so the catcher aura gleams in and fades cleanly.
+	if p.hyperDash {
+		if realDt > 0 && realDt < 100 {
+			p.hyperGlow += (1.0 - p.hyperGlow) * (1.0 - math.Exp(-realDt/25.0))
+		} else {
+			p.hyperGlow = 1.0
+		}
+	} else if p.hyperGlow > 0 {
+		if realDt > 0 && realDt < 100 {
+			p.hyperGlow *= math.Exp(-realDt / 110.0)
+			if p.hyperGlow < 0.005 {
+				p.hyperGlow = 0
+			}
+		} else if realDt >= 100 {
+			p.hyperGlow = 0
+		}
 	}
 
 	// osu!stable HyperDash spawns afterimages tightly (~15ms), normal dash slightly wider (~22ms).
@@ -579,11 +604,14 @@ func (p *CatchPlayer) judgeUpTo(time float64) {
 			if caught {
 				p.countGeki++
 				p.score += 1100
-				p.pushBeam(o.X, o.ColorIndex, true, p.combo, p.kiaiActive(o.Time), o.Time)
+				kiaiNow := p.kiaiActive(o.Time)
+				p.pushBeam(o.X, o.ColorIndex, true, p.combo, kiaiNow, o.Time)
 				p.pushPile(o)
-				if p.kiaiActive(o.Time) {
-					p.spawnKiaiSparks(o.X, o.ColorIndex, true, o.Time, 2)
+				sparkCount := 2
+				if kiaiNow {
+					sparkCount = 3
 				}
+				p.spawnKiaiSparks(o.X, o.ColorIndex, true, o.Time, sparkCount)
 			}
 			// Banana shower end: scatter stacked bananas off the plate.
 			if p.nextIdx+1 >= len(p.objects) || p.objects[p.nextIdx+1].Type != ObjBanana {
@@ -800,6 +828,7 @@ func (p *CatchPlayer) bananaShowerEnd(t float64) {
 		})
 	}
 	p.trimParticles()
+	p.spawnKiaiSparks(p.catcherX, 0, true, t, 6)
 }
 
 // spawnParticle launches one caught-fruit debris particle from its plate offset.
@@ -852,6 +881,7 @@ func (p *CatchPlayer) spawnParticle(o *CatchObject, t, cx float64, i int, explod
 		life:      life,
 	})
 	p.trimParticles()
+	p.spawnKiaiSparks(p.catcherX, 0, true, t, 6)
 }
 
 // catchDifficultyMultiplier computes osu!stable ScoreV1 difficulty multiplier.
@@ -1076,6 +1106,8 @@ func (p *CatchPlayer) Reset() {
 	p.ghosts = p.ghosts[:0]
 	p.catcherVx = 0
 	p.pileSway = 0
+	p.catcherTilt = 0
+	p.hyperGlow = 0
 	p.lastKiaiSpark = -1e9
 	p.relaxX = playfieldWidth / 2
 	p.relaxCursorActive = false

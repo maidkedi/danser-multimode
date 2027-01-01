@@ -1,6 +1,7 @@
 package taiko
 
 import (
+	"strconv"
 	"testing"
 
 	"github.com/wieku/danser-go/app/beatmap"
@@ -397,5 +398,57 @@ func TestTaikoFlyOutArcPopulatedOnHitAndDrumroll(t *testing.T) {
 	}
 	if len(p.flyNotes) != 2 || p.flyNotes[0].isKat || !p.flyNotes[1].isKat {
 		t.Fatalf("expected 2 flyNotes (Don then Kat), got %+v", p.flyNotes)
+	}
+}
+
+func TestTaikoComboMilestoneAndBeatPulse(t *testing.T) {
+	for _, c := range []struct {
+		combo int64
+		want  bool
+	}{
+		{0, false}, {10, false}, {49, false}, {50, true},
+		{51, false}, {99, false}, {100, true}, {150, false}, {200, true}, {300, true},
+	} {
+		if got := isComboMilestone(c.combo); got != c.want {
+			t.Fatalf("isComboMilestone(%d) = %v, want %v", c.combo, got, c.want)
+		}
+	}
+
+	b := beatmap.NewBeatMap()
+	b.Mode = 1
+	b.Diff = difficulty.NewDifficulty(5, 5, 5, 5)
+	b.Timings.AddPoint(200, 500, 1, 1, 1, 4, false, false, false)
+	b.Timings.FinalizePoints()
+	for i := 0; i < 50; i++ {
+		ts := 500 + i*100
+		b.HitObjects = append(b.HitObjects,
+			objects.CreateObject([]string{"256", "192", strconv.Itoa(ts), "1", "0", "0:0:0:0:"}))
+	}
+
+	p := NewTaikoPlayer(b, nil, "Mile", difficulty.None)
+	if p.comboMilestoneTime > noDrumFlash+1 {
+		t.Fatalf("expected unset comboMilestoneTime on init, got %v", p.comboMilestoneTime)
+	}
+	for tm := 0.0; tm <= 5600.0; tm += 10.0 {
+		p.Update(tm)
+	}
+	if p.combo != 50 || p.comboMilestoneTime != 5400 {
+		t.Fatalf("expected combo=50 milestone at t=5400, got combo=%d milestoneTime=%v", p.combo, p.comboMilestoneTime)
+	}
+
+	// beatPulseAt aligns to timing point offset (t=200, bl=500): downbeat=1, mid-beat=0.25, pre-offset wraps cleanly.
+	if got := beatPulseAt(p, 200); got != 1.0 {
+		t.Fatalf("beatPulseAt(200) = %v, want 1.0", got)
+	}
+	if got := beatPulseAt(p, 450); got < 0.249 || got > 0.251 {
+		t.Fatalf("beatPulseAt(450) = %v, want 0.25", got)
+	}
+	if got := beatPulseAt(p, 75); got < 0 || got > 1 {
+		t.Fatalf("beatPulseAt(75) out of [0,1]: %v", got)
+	}
+
+	p.Reset()
+	if p.comboMilestoneTime > noDrumFlash+1 {
+		t.Fatalf("expected comboMilestoneTime reset, got %v", p.comboMilestoneTime)
 	}
 }

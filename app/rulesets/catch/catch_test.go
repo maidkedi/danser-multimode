@@ -593,3 +593,101 @@ func TestCatchBananaShowerGrowthAndSpin(t *testing.T) {
 		}
 	}
 }
+
+func TestCatchComboMilestonePopMetrics(t *testing.T) {
+	popNorm, echoNorm, alphaNorm, glowNorm := comboPopMetrics(23, 20.0)
+	pop50, echo50, alpha50, glow50 := comboPopMetrics(50, 20.0)
+	pop100, echo100, alpha100, glow100 := comboPopMetrics(100, 20.0)
+
+	if !(popNorm > 1.0 && pop50 > popNorm && pop100 > pop50) {
+		t.Fatalf("expected milestone pop boost 1 < norm < 50 < 100, got %v / %v / %v", popNorm, pop50, pop100)
+	}
+	if !(echoNorm > 1.0 && echo50 > echoNorm && echo100 > echo50) {
+		t.Fatalf("expected milestone echo scale norm < 50 < 100, got %v / %v / %v", echoNorm, echo50, echo100)
+	}
+	if !(alphaNorm > 0 && alpha50 > alphaNorm && alpha100 > alpha50) {
+		t.Fatalf("expected milestone echo alpha norm < 50 < 100, got %v / %v / %v", alphaNorm, alpha50, alpha100)
+	}
+	if glowNorm != 0 || !(glow50 > 0 && glow100 > glow50) {
+		t.Fatalf("expected milestone glow 0 / >0 / >50, got %v / %v / %v", glowNorm, glow50, glow100)
+	}
+
+	// Expired age returns neutral values.
+	pExp, eExp, aExp, gExp := comboPopMetrics(100, 600.0)
+	if pExp != 1.0 || eExp != 1.0 || aExp != 0.0 || gExp != 0.0 {
+		t.Fatalf("expired comboPopMetrics = (%v,%v,%v,%v), want (1,1,0,0)", pExp, eExp, aExp, gExp)
+	}
+}
+
+func TestCatchMissedFruitVisuals(t *testing.T) {
+	y1, r1, a1, d1 := missedFruitVisuals(50.0, 1)
+	y2, r2, a2, d2 := missedFruitVisuals(180.0, 1)
+	_, rEven, _, _ := missedFruitVisuals(100.0, 2)
+	_, rOdd, _, _ := missedFruitVisuals(100.0, 3)
+
+	if !(y1 > 0 && y2 > y1) {
+		t.Fatalf("expected monotonic missed drop: y1=%v y2=%v", y1, y2)
+	}
+	if !(r1 > 0 && r2 > r1) {
+		t.Fatalf("expected accelerating missed spin: r1=%v r2=%v", r1, r2)
+	}
+	if !(rEven < 0 && rOdd > 0) {
+		t.Fatalf("expected opposite spin directions by index parity: even=%v odd=%v", rEven, rOdd)
+	}
+	if !(a1 < 1.0 && a1 > a2 && a2 > 0) {
+		t.Fatalf("expected smooth alpha fade: a1=%v a2=%v", a1, a2)
+	}
+	if !(d1 < 1.0 && d1 > d2 && d2 >= 0.35) {
+		t.Fatalf("expected smooth darken curve: d1=%v d2=%v", d1, d2)
+	}
+}
+
+func TestCatchMovementTiltHyperGlowAndBananaSparks(t *testing.T) {
+	b := beatmap.NewBeatMap()
+	b.Mode = 2
+	b.Diff = difficulty.NewDifficulty(4, 5, 4, 8)
+	// HyperDash fruit at 500ms (X=40 -> 480 in 200ms) followed by banana shower at 1000..1500ms.
+	b.HitObjects = append(b.HitObjects,
+		objects.CreateObject([]string{"40", "192", "500", "1", "0", "0:0:0:0:"}),
+		objects.CreateObject([]string{"480", "192", "700", "1", "0", "0:0:0:0:"}),
+		objects.CreateObject([]string{"256", "192", "1000", "8", "0", "1500"}),
+	)
+
+	p := NewCatchPlayer(b, nil, "AnimTest", difficulty.None)
+	maxAbsTilt := 0.0
+	sawHyperGlow := false
+	for tm := 0.0; tm <= 900.0; tm += 16.0 {
+		p.Update(tm)
+		if mathAbs := p.catcherTilt; mathAbs < 0 {
+			if -mathAbs > maxAbsTilt {
+				maxAbsTilt = -mathAbs
+			}
+		} else if mathAbs > maxAbsTilt {
+			maxAbsTilt = mathAbs
+		}
+		if p.hyperGlow > 0.2 {
+			sawHyperGlow = true
+		}
+	}
+	if maxAbsTilt <= 0 || maxAbsTilt > 0.05 {
+		t.Fatalf("expected subtle bounded catcherTilt in (0, 0.05], got max=%v", maxAbsTilt)
+	}
+	if !sawHyperGlow {
+		t.Fatal("expected hyperGlow to activate during HyperDash")
+	}
+
+	// Advance through banana shower and verify golden sparkles spawn even without Kiai.
+	sawBananaSpark := false
+	for tm := 916.0; tm <= 1600.0; tm += 16.0 {
+		p.Update(tm)
+		for _, s := range p.sparks {
+			if s.isBanana {
+				sawBananaSpark = true
+				break
+			}
+		}
+	}
+	if !sawBananaSpark {
+		t.Fatal("expected banana shower to emit golden sparkles")
+	}
+}

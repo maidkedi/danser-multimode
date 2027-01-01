@@ -991,3 +991,136 @@ func TestManiaLivePPSmoothAndExactAtEnd(t *testing.T) {
 		t.Fatalf("expected smooth live PP climb, got single-frame jump %.2fpp (ssPP=%.2fpp)", maxJump, hud.SSPP)
 	}
 }
+
+func TestManiaAnimationPolishHoldBlendAndHPInterp(t *testing.T) {
+	// Test ColourHold ~80ms smooth blend in/out under NM, DT, and HT.
+	for _, tc := range []struct {
+		name string
+		mods difficulty.Modifier
+	}{
+		{"NM", difficulty.None},
+		{"DT", difficulty.DoubleTime},
+		{"HT", difficulty.HalfTime},
+	} {
+		bMap := beatmap.NewBeatMap()
+		bMap.Mode = 3
+		bMap.Diff = difficulty.NewDifficulty(5, 4, 8, 8)
+		bMap.HitObjects = append(bMap.HitObjects,
+			objects.CreateObject([]string{"64", "192", "1000", "128", "0", "2000:0:0:0:0:"}),
+		)
+		p := NewManiaPlayer(bMap, nil, "Anim"+tc.name, tc.mods)
+		rate := multimode.ClockRate(tc.mods)
+		stepSongMs := 16.0 * rate // 16ms real-time frame step
+
+		// Advance to just before LN start.
+		for tm := 0.0; tm < 999.0; tm += stepSongMs {
+			p.Update(tm)
+		}
+		p.Update(999.0)
+		if p.holdComboBlend != 0 {
+			t.Fatalf("%s: expected holdComboBlend 0 before LN, got %v", tc.name, p.holdComboBlend)
+		}
+
+		// Step ~40ms real time into LN: blend should be mid-transition (0 < b < 1).
+		p.Update(1000.0)
+		p.Update(1000.0 + 40.0*rate)
+		if !(p.holdComboBlend > 0.25 && p.holdComboBlend < 0.85) {
+			t.Fatalf("%s: expected smooth mid holdComboBlend at +40ms real time, got %v", tc.name, p.holdComboBlend)
+		}
+		// Another +60ms real time: blend reaches 1.0.
+		p.Update(1000.0 + 100.0*rate)
+		if p.holdComboBlend != 1.0 {
+			t.Fatalf("%s: expected holdComboBlend == 1.0 after >80ms hold, got %v", tc.name, p.holdComboBlend)
+		}
+
+		// Advance to end of LN and release, then check smooth fade-out over ~80ms real time.
+		for tm := 1000.0 + 100.0*rate; tm < 1999.0; tm += stepSongMs {
+			p.Update(tm)
+		}
+		p.Update(1999.0)
+		p.Update(2000.0)
+		p.Update(2000.0 + 40.0*rate)
+		if !(p.holdComboBlend > 0.15 && p.holdComboBlend < 0.85) {
+			t.Fatalf("%s: expected smooth release holdComboBlend at +40ms real time, got %v", tc.name, p.holdComboBlend)
+		}
+		p.Update(2000.0 + 100.0*rate)
+		if p.holdComboBlend != 0.0 {
+			t.Fatalf("%s: expected holdComboBlend == 0.0 after >80ms release, got %v", tc.name, p.holdComboBlend)
+		}
+	}
+
+	// Test vertical HP bar smooth visual interpolation vs mechanical p.hp.
+	bMap := beatmap.NewBeatMap()
+	bMap.Mode = 3
+	bMap.Diff = difficulty.NewDifficulty(5, 4, 8, 8)
+	// Four missed notes to drop HP from 1.0 -> 0.80.
+	for i := 0; i < 4; i++ {
+		bMap.HitObjects = append(bMap.HitObjects,
+			objects.CreateObject([]string{"64", "192", fmt.Sprintf("%d", 500+i*10), "1", "0", "0:0:0:0:"}))
+	}
+	p := NewManiaPlayer(bMap, []*rplpa.ReplayData{{Time: 10, MouseX: 0}}, "HPInterp", difficulty.None)
+	for tm := 0.0; tm <= 704.0; tm += 16.0 {
+		p.Update(tm)
+	}
+	// Right after misses at ~664..694ms, mechanical hp is 0.80 while displayHP is still gliding smoothly above 0.80.
+	if math.Abs(p.hp-0.80) > 1e-6 {
+		t.Fatalf("expected mechanical hp == 0.80, got %v", p.hp)
+	}
+	if p.GetHUDState().HP != p.hp {
+		t.Fatalf("HUD HP must reflect exact mechanical hp (%v), got %v", p.hp, p.GetHUDState().HP)
+	}
+	if !(p.displayHP > p.hp && p.displayHP < 1.0) {
+		t.Fatalf("expected displayHP smoothly interpolating in (0.80, 1.0), got %v", p.displayHP)
+	}
+	// After ~800ms of 16ms frames, displayHP converges to mechanical hp.
+	for tm := 720.0; tm <= 1600.0; tm += 16.0 {
+		p.Update(tm)
+	}
+	if math.Abs(p.displayHP-p.hp) > 1e-3 {
+		t.Fatalf("expected displayHP to converge to hp (%v), got %v", p.hp, p.displayHP)
+	}
+}
+
+func TestManiaAnimationPolishHelpers(t *testing.T) {
+	// Head-hit LightingN -> LightingL transition over 65ms.
+	n0, lA0, lS0 := computeLightingTransition(0)
+	nMid, lAMid, lSMid := computeLightingTransition(32.5)
+	nEnd, lAEnd, lSEnd := computeLightingTransition(65.0)
+	if n0 != 1.0 || lA0 != 0.0 || !(lS0 < 1.0) {
+		t.Fatalf("t=0 transition mismatch: n=%v lA=%v lS=%v", n0, lA0, lS0)
+	}
+	if !(nMid < n0 && nMid > nEnd && lAMid > 0 && lAMid < 1 && lSMid > lS0 && lSMid < 1) {
+		t.Fatalf("t=mid transition not monotonic: n=%v lA=%v lS=%v", nMid, lAMid, lSMid)
+	}
+	if nEnd != 0.50 || lAEnd != 1.0 || lSEnd != 1.0 {
+		t.Fatalf("t=end transition mismatch: n=%v lA=%v lS=%v", nEnd, lAEnd, lSEnd)
+	}
+
+	// Held LN body glow ramps smoothly from 0 and stays subtle (< 0.25).
+	if g0 := holdBodyGlowAlpha(0); g0 != 0 {
+		t.Fatalf("expected 0 glow at t=0, got %v", g0)
+	}
+	if g60 := holdBodyGlowAlpha(60); !(g60 > 0.10 && g60 < 0.25) {
+		t.Fatalf("expected subtle hold body glow in (0.10, 0.25) at 60ms, got %v", g60)
+	}
+
+	// Low-HP warning pulse inactive at >= 20%, active below 20%.
+	rHi, gHi, bHi, glowHi := computeLowHPPulse(0.20, 100.0)
+	if rHi != 1 || gHi != 1 || bHi != 1 || glowHi != 0 {
+		t.Fatalf("expected no low-HP pulse at 20%%, got (%v,%v,%v,%v)", rHi, gHi, bHi, glowHi)
+	}
+	// Peak of sin(t*0.015) occurs at t = (pi/2)/0.015 ~= 104.72ms.
+	rLo, gLo, bLo, glowLo := computeLowHPPulse(0.10, math.Pi/(2*0.015))
+	if !(rLo == 1 && gLo < 1 && bLo < 1 && glowLo > 0.10) {
+		t.Fatalf("expected active red low-HP warning pulse at 10%%, got (%v,%v,%v,%v)", rLo, gLo, bLo, glowLo)
+	}
+
+	// Combo break fades out, shrinks slightly, and drops downward over 240ms.
+	a1, s1, y1, ok1 := computeComboBreakState(120, 1.0)
+	if !ok1 || !(a1 > 0 && a1 < 1) || !(s1 < 1 && s1 > 0.8) || !(y1 > 0) {
+		t.Fatalf("unexpected combo break mid-state: a=%v s=%v y=%v ok=%v", a1, s1, y1, ok1)
+	}
+	if _, _, _, okEnd := computeComboBreakState(240, 1.0); okEnd {
+		t.Fatal("expected combo break invisible at >= 240ms")
+	}
+}

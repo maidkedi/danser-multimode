@@ -795,8 +795,12 @@ func (p *ManiaPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 	anyHolding := false
 	for _, n := range p.notes {
 		if n.IsHold && n.Holding && !n.TailJudged && n.Column >= 0 && n.Column < p.keyCount {
-			if !holdingCols[n.Column] || n.StartTime > holdingStart[n.Column] {
-				holdingStart[n.Column] = n.StartTime
+			start := n.StartTime
+			if n.Column < len(p.colHoldStartTime) && p.colHoldStartTime[n.Column] > -1e8 {
+				start = p.colHoldStartTime[n.Column]
+			}
+			if !holdingCols[n.Column] || start > holdingStart[n.Column] {
+				holdingStart[n.Column] = start
 			}
 			holdingCols[n.Column] = true
 			anyHolding = true
@@ -845,10 +849,12 @@ func (p *ManiaPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 				u := (1.0 - t) / 0.35
 				fade = u * u
 			}
-			// Avoid double-blooming when LightingL is already active on the same column.
+			// Crisp head-hit burst that cross-fades cleanly into LightingL when holding an LN.
 			baseAlpha := 0.82
 			if holdingCols[c] {
-				baseAlpha = 0.42
+				colHoldAge := math.Max(0, (time-holdingStart[c])/clockRate)
+				nMult, _, _ := computeLightingTransition(colHoldAge)
+				baseAlpha *= nMult
 			}
 			lw := float64(rg.Width) * s768 * scaleMult
 			lh := float64(rg.Height) * s768 * scaleMult
@@ -869,15 +875,19 @@ func (p *ManiaPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 			if !holdingCols[c] {
 				continue
 			}
-			// Independent per-column hold animation phase starting from each LN's press/start time.
+			// Independent per-column hold animation phase starting from each LN's press time.
 			colHoldAge := math.Max(0, (time-holdingStart[c])/clockRate)
+			_, lAlphaMult, lScaleIn := computeLightingTransition(colHoldAge)
+			if lAlphaMult <= 0.001 {
+				continue
+			}
 			rg := resolveAnimFrame(lightLFrames, colHoldAge, lightFrameTime)
 			if rg == nil || isPlaceholderTex(rg) {
 				continue
 			}
-			lScale := 1.0
+			lScale := lScaleIn
 			if len(lightLFrames) == 1 {
-				lScale = 0.96 + 0.08*math.Sin(colHoldAge*0.025)
+				lScale *= 0.96 + 0.08*math.Sin(colHoldAge*0.025)
 			}
 			lw := float64(rg.Width) * s768 * lScale
 			lh := float64(rg.Height) * s768 * lScale
@@ -885,7 +895,7 @@ func (p *ManiaPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 				lw = ini.LightingLWidth[c] * s480 * lScale
 				lh = lw * (float64(rg.Height) / float64(rg.Width))
 			}
-			multimode.DrawSkinTextureFlipped(b, rg, colX[c]+colW[c]/2-lw/2, hitPos-lh/2, lw, lh, false, upscroll, color2.NewRGBA(1, 1, 1, float32(0.80*alpha)))
+			multimode.DrawSkinTextureFlipped(b, rg, colX[c]+colW[c]/2-lw/2, hitPos-lh/2, lw, lh, false, upscroll, color2.NewRGBA(1, 1, 1, float32(0.80*lAlphaMult*alpha)))
 		}
 		b.SetAdditive(false)
 	}
@@ -894,7 +904,7 @@ func (p *ManiaPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 	p.drawHPBar(b, stageX, stageW, height, s480, s768, time, alpha)
 
 	// 11. Combo & Judgement Overlay
-	p.drawOverlay(b, stageX, stageW, s768, alpha, time, comboPos, scorePos, comboFontName, judgeTex, comboScale, judgementScale, anyHolding, holdComboCol, breakComboCol)
+	p.drawOverlay(b, stageX, stageW, s768, alpha, time, comboPos, scorePos, comboFontName, judgeTex, comboScale, judgementScale, holdComboCol, breakComboCol)
 }
 
 func (p *ManiaPlayer) drawHPBar(b *batch.QuadBatch, stageX, stageW, height, s480, s768, time, alpha float64) {
@@ -909,13 +919,16 @@ func (p *ManiaPlayer) drawHPBar(b *batch.QuadBatch, stageX, stageW, height, s480
 		return
 	}
 
-	hpVal := p.hp
+	hpVal := p.displayHP
 	if hpVal < 0 {
 		hpVal = 0
 	}
 	if hpVal > 1 {
 		hpVal = 1
 	}
+
+	realTime := time / multimode.ClockRate(p.mods)
+	tintR, tintG, tintB, lowGlow := computeLowHPPulse(hpVal, realTime)
 
 	hpScale := 0.7 * s768
 	anchorX := stageX + stageW + 6*s768
@@ -972,10 +985,24 @@ func (p *ManiaPlayer) drawHPBar(b *batch.QuadBatch, stageX, stageW, height, s480
 				vector.NewVec2d(hpScale, hpScale),
 				false, false,
 				-math.Pi/2,
-				color2.NewRGBA(1, 1, 1, float32(hpAlpha)),
+				color2.NewRGBA(float32(tintR), float32(tintG), float32(tintB), float32(hpAlpha)),
 				false,
 				sub,
 			)
+			if lowGlow > 0.001 {
+				b.SetAdditive(true)
+				b.DrawStObject(
+					vector.NewVec2d(barX, barY),
+					vector.TopLeft,
+					vector.NewVec2d(hpScale, hpScale),
+					false, false,
+					-math.Pi/2,
+					color2.NewRGBA(1.0, 0.22, 0.22, float32(lowGlow*hpAlpha)),
+					false,
+					sub,
+				)
+				b.SetAdditive(false)
+			}
 		}
 		return
 	}
@@ -990,12 +1017,76 @@ func (p *ManiaPlayer) drawHPBar(b *batch.QuadBatch, stageX, stageW, height, s480
 	hbX := stageX + stageW + 10*s768
 	multimode.DrawRect(b, hbX, height-trackH, hbW, trackH, color2.NewRGBA(0.08, 0.08, 0.12, float32(0.65*hpAlpha)))
 	hbCol := color2.NewRGBA(0.35, 0.82, 0.98, float32(hpAlpha))
-	if hpVal < 0.25 {
+	if hpVal < 0.20 {
+		p := lowGlow / 0.25
+		hbCol = color2.NewRGBA(float32(0.94+0.06*p), float32(0.24+0.18*p), float32(0.24+0.10*p), float32(hpAlpha))
+	} else if hpVal < 0.25 {
 		hbCol = color2.NewRGBA(0.94, 0.24, 0.24, float32(hpAlpha))
 	}
 	if hbH > 0 {
 		multimode.DrawRect(b, hbX, height-hbH, hbW, hbH, hbCol)
 	}
+}
+
+// computeLightingTransition cross-fades a column's head-hit burst (LightingN)
+// into its sustained hold glow (LightingL) over ~65ms real time.
+func computeLightingTransition(holdAgeMs float64) (lightNMult, lightLAlpha, lightLScale float64) {
+	const transMs = 65.0
+	if holdAgeMs <= 0 {
+		return 1.0, 0.0, 0.88
+	}
+	if holdAgeMs >= transMs {
+		return 0.50, 1.0, 1.0
+	}
+	t := holdAgeMs / transMs
+	ease := t * (2.0 - t)
+	return 1.0 - 0.50*ease, ease, 0.88 + 0.12*ease
+}
+
+// holdBodyGlowAlpha returns the subtle additive brightness boost for an active
+// held LN body, ramping smoothly over 60ms real time with a gentle pulse.
+func holdBodyGlowAlpha(holdAgeMs float64) float64 {
+	if holdAgeMs < 0 {
+		return 0
+	}
+	ramp := math.Min(1.0, holdAgeMs/60.0)
+	ease := ramp * (2.0 - ramp)
+	pulse := 0.5 + 0.5*math.Sin(holdAgeMs*0.022)
+	return (0.14 + 0.06*pulse) * ease
+}
+
+// computeLowHPPulse returns the bar tint and additive warning glow alpha when
+// display HP is below 20%.
+func computeLowHPPulse(hpVal, realTimeMs float64) (tintR, tintG, tintB, glowAlpha float64) {
+	if hpVal <= 0 || hpVal >= 0.20 {
+		return 1.0, 1.0, 1.0, 0.0
+	}
+	sev := (0.20 - hpVal) / 0.20
+	pulse := 0.5 + 0.5*math.Sin(realTimeMs*0.015)
+	gb := 1.0 - 0.55*sev*pulse
+	return 1.0, gb, gb, 0.25 * sev * pulse
+}
+
+func smoothstep01(x float64) float64 {
+	if x <= 0 {
+		return 0
+	}
+	if x >= 1 {
+		return 1
+	}
+	return x * x * (3.0 - 2.0*x)
+}
+
+// computeComboBreakState returns the fade alpha, scaleY, and downward drop
+// offset for a broken combo over 240ms real time.
+func computeComboBreakState(ageMs, s768 float64) (alphaMult, scaleY, yOff float64, visible bool) {
+	const breakDurMs = 240.0
+	if ageMs < 0 || ageMs >= breakDurMs {
+		return 0, 1.0, 0, false
+	}
+	t := ageMs / breakDurMs
+	u := 1.0 - t
+	return u * u, 1.0 - 0.14*t, 18.0 * s768 * (t * t), true
 }
 
 func drawManiaKey(b *batch.QuadBatch, name, fallback string, cx, screenH, cw, time float64, upscroll, flipY bool, col color2.Color) bool {
@@ -1294,10 +1385,24 @@ func (p *ManiaPlayer) drawNotes(b *batch.QuadBatch, colX, colW []float64, height
 		tint := color2.NewRGBA(1, 1, 1, float32(a*alpha))
 		vecHeadCol := color2.NewRGBA(float32(col[0]), float32(col[1]), float32(col[2]), float32(0.92*a*alpha))
 		vecBodyCol := color2.NewRGBA(float32(col[0]), float32(col[1]), float32(col[2]), float32(0.32*a*alpha))
+		lnGlowAlpha := 0.0
 		if n.Missed || n.Dropped {
 			tint = color2.NewRGBA(0.35, 0.35, 0.35, float32(a*alpha))
 			vecHeadCol = color2.NewRGBA(float32(col[0]*0.35), float32(col[1]*0.35), float32(col[2]*0.35), float32(0.92*a*alpha))
 			vecBodyCol = color2.NewRGBA(float32(col[0]*0.35), float32(col[1]*0.35), float32(col[2]*0.35), float32(0.32*a*alpha))
+		} else if n.Holding {
+			holdStart := n.StartTime
+			if n.Column < len(p.colHoldStartTime) && p.colHoldStartTime[n.Column] > -1e8 {
+				holdStart = p.colHoldStartTime[n.Column]
+			}
+			holdAge := math.Max(0, (time-holdStart)/multimode.ClockRate(p.mods))
+			lnGlowAlpha = holdBodyGlowAlpha(holdAge)
+			vecBodyCol = color2.NewRGBA(
+				float32(math.Min(1.0, col[0]+0.12)),
+				float32(math.Min(1.0, col[1]+0.12)),
+				float32(math.Min(1.0, col[2]+0.12)),
+				float32((0.32+0.85*lnGlowAlpha)*a*alpha),
+			)
 		}
 
 		headFrames := headFrameCache[n.Column]
@@ -1336,6 +1441,12 @@ func (p *ManiaPlayer) drawNotes(b *batch.QuadBatch, colX, colW []float64, height
 			if holdRg != nil {
 				if !isPlaceholderTex(holdRg) {
 					drawLNBody(b, holdRg, x, bodyTop, cw, bodyH, height, bodyStyle, upscroll, tint)
+					if lnGlowAlpha > 0.001 {
+						glowTint := color2.NewRGBA(1, 1, 1, float32(lnGlowAlpha*a*alpha))
+						b.SetAdditive(true)
+						drawLNBody(b, holdRg, x, bodyTop, cw, bodyH, height, bodyStyle, upscroll, glowTint)
+						b.SetAdditive(false)
+					}
 				}
 			} else {
 				drawTop := math.Max(bodyTop, -cw*2)
@@ -1472,13 +1583,13 @@ func maniaColumnColorStyled(c, keyCount, splitLeft, specialStyle int) [3]float64
 	}
 }
 
-func (p *ManiaPlayer) drawOverlay(b *batch.QuadBatch, stageX, stageW, s768, alpha, time, comboPos, scorePos float64, comboFontName string, judgeTex func(string) string, comboScale, judgementScale float64, anyHolding bool, holdComboCol, breakComboCol color2.Color) {
+func (p *ManiaPlayer) drawOverlay(b *batch.QuadBatch, stageX, stageW, s768, alpha, time, comboPos, scorePos float64, comboFontName string, judgeTex func(string) string, comboScale, judgementScale float64, holdComboCol, breakComboCol color2.Color) {
 	b.ResetTransform()
 	b.SetColor(1, 1, 1, 1)
 	b.SetColorM(color2.NewL(1))
 	cx := stageX + stageW/2
 
-	drawCombo := func(val int64, scaleY float64, comboCol color2.Color) {
+	drawCombo := func(val int64, yPos, scaleY float64, comboCol color2.Color) {
 		if comboCol.A <= 0.001 {
 			return
 		}
@@ -1499,8 +1610,8 @@ func (p *ManiaPlayer) drawOverlay(b *batch.QuadBatch, stageX, stageW, s768, alph
 			b.SetScale(1, scaleY)
 			b.SetColor(1, 1, 1, 1)
 			b.SetColorM(color2.NewL(1))
-			// Draw per-digit so vertical scaleY pop does not stretch font.go's X advance.
-			if scaleY > 1.001 && f.GetSize() > 0 {
+			// Draw per-digit so vertical scaleY pop/shrink does not stretch font.go's X advance.
+			if math.Abs(scaleY-1.0) > 0.001 && f.GetSize() > 0 {
 				totalW := f.GetWidth(comboSize, comboText)
 				digitScale := comboSize / f.GetSize()
 				curX := cx - totalW/2.0
@@ -1509,16 +1620,16 @@ func (p *ManiaPlayer) drawOverlay(b *batch.QuadBatch, stageX, stageW, s768, alph
 					if i > 0 {
 						curX -= f.Overlap * digitScale
 					}
-					f.DrawOriginRotationColor(b, curX, comboPos, vector.CentreLeft, comboSize, 0, false, comboCol, ch)
+					f.DrawOriginRotationColor(b, curX, yPos, vector.CentreLeft, comboSize, 0, false, comboCol, ch)
 					curX += f.GetWidth(comboSize, ch)
 				}
 			} else {
-				f.DrawOriginRotationColor(b, cx, comboPos, vector.Centre, comboSize, 0, false, comboCol, comboText)
+				f.DrawOriginRotationColor(b, cx, yPos, vector.Centre, comboSize, 0, false, comboCol, comboText)
 			}
 			b.ResetTransform()
 		} else {
 			fallbackCol := color2.NewRGBA(comboCol.R, comboCol.G, comboCol.B, float32(0.85)*comboCol.A)
-			multimode.DrawTextCentered(b, comboText, cx, comboPos, 58*s768*scaleY*comboScale, fallbackCol)
+			multimode.DrawTextCentered(b, comboText, cx, yPos, 58*s768*scaleY*comboScale, fallbackCol)
 		}
 	}
 
@@ -1531,21 +1642,27 @@ func (p *ManiaPlayer) drawOverlay(b *batch.QuadBatch, stageX, stageW, s768, alph
 			scaleY = 1.0 + 0.4*(u*u)
 		}
 		comboCol := color2.NewRGBA(1, 1, 1, float32(alpha))
-		if anyHolding {
-			// Gentle luminance/scale breath while holding an LN in osu!stable.
+		// Smoothly blend into/out of ColourHold over ~80ms instead of hard-snapping on release.
+		holdT := smoothstep01(p.holdComboBlend)
+		if holdT > 0.001 {
 			pulse := 0.5 + 0.5*math.Sin((time/clockRate)*0.022)
-			scaleY *= 1.0 + 0.04*pulse
-			r := holdComboCol.R + (1.0-holdComboCol.R)*float32(0.18*pulse)
-			g := holdComboCol.G + (1.0-holdComboCol.G)*float32(0.18*pulse)
-			bl := holdComboCol.B + (1.0-holdComboCol.B)*float32(0.18*pulse)
-			comboCol = color2.NewRGBA(r, g, bl, holdComboCol.A*float32(alpha))
+			scaleY *= 1.0 + 0.04*pulse*holdT
+			hr := holdComboCol.R + (1.0-holdComboCol.R)*float32(0.18*pulse)
+			hg := holdComboCol.G + (1.0-holdComboCol.G)*float32(0.18*pulse)
+			hb := holdComboCol.B + (1.0-holdComboCol.B)*float32(0.18*pulse)
+			ft := float32(holdT)
+			r := 1.0 + (hr-1.0)*ft
+			g := 1.0 + (hg-1.0)*ft
+			bl := 1.0 + (hb-1.0)*ft
+			a := 1.0 + (holdComboCol.A-1.0)*ft
+			comboCol = color2.NewRGBA(r, g, bl, a*float32(alpha))
 		}
-		drawCombo(p.combo, scaleY, comboCol)
+		drawCombo(p.combo, comboPos, scaleY, comboCol)
 	} else if p.comboBreakVal > 0 && breakComboCol.A > 0.001 {
-		if age := (time - p.comboBreakTime) / clockRate; age >= 0 && age < 200.0 {
-			u := 1.0 - age/200.0
-			col := color2.NewRGBA(breakComboCol.R, breakComboCol.G, breakComboCol.B, breakComboCol.A*float32(u*u*alpha))
-			drawCombo(p.comboBreakVal, 1.0, col)
+		age := (time - p.comboBreakTime) / clockRate
+		if fade, breakScaleY, dropY, ok := computeComboBreakState(age, s768); ok {
+			col := color2.NewRGBA(breakComboCol.R, breakComboCol.G, breakComboCol.B, breakComboCol.A*float32(fade*alpha))
+			drawCombo(p.comboBreakVal, comboPos+dropY, breakScaleY, col)
 		}
 	}
 

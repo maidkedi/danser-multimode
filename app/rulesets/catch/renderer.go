@@ -31,6 +31,7 @@ const (
 	comboPopLife  = 300.0 // osu!stable combo pop & echo duration (ms)
 	comboPopScale = 0.25
 	comboEchoMult = 1.40
+	splashLife    = 170.0 // caught fruit landing splash glow duration (ms)
 
 	// Hidden fade-out window (osu!stable catch): fruits fade smoothly from
 	// fully visible to invisible between these approach-progress values.
@@ -191,6 +192,66 @@ func (p *CatchPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 	p.drawPopups(b, pfX, catcherY, scale, time, alpha)
 }
 
+// missedFruitVisuals computes osu!stable missed-fruit gravity drop, accelerating
+// tumble spin, smooth fade, and darken curve over missFade ms.
+func missedFruitVisuals(missAge float64, idx int) (dropY, rotExtra, alphaMult, darken float64) {
+	if missAge <= 0 {
+		return 0, 0, 1, 1
+	}
+	t := clamp(missAge/missFade, 0.0, 1.0)
+	dropY = 0.22*missAge + 0.0022*missAge*missAge
+	rotExtra = 0.0045*missAge + 0.000018*missAge*missAge
+	if idx%2 == 0 {
+		rotExtra = -rotExtra
+	}
+	inv := 1.0 - t
+	alphaMult = math.Pow(inv, 1.4)
+	darken = 0.35 + 0.65*math.Pow(inv, 1.6)
+	return dropY, rotExtra, alphaMult, darken
+}
+
+// comboPopMetrics computes the combo counter pop scale, additive echo expansion,
+// echo alpha, and milestone halo intensity (boosted subtly at 50 / 100 / ...).
+func comboPopMetrics(combo int64, ageMs float64) (popScale, echoScale, echoAlpha, milestoneGlow float64) {
+	if ageMs < 0 {
+		return 1.0, 1.0, 0.0, 0.0
+	}
+	is100 := combo > 0 && combo%100 == 0
+	is50 := combo > 0 && combo%50 == 0
+
+	life := comboPopLife
+	popBoost := comboPopScale
+	echoMax := comboEchoMult
+	echoBaseAlpha := 0.62
+	if is100 {
+		life = 440.0
+		popBoost += 0.20
+		echoMax = 1.68
+		echoBaseAlpha = 0.80
+	} else if is50 {
+		life = 380.0
+		popBoost += 0.12
+		echoMax = 1.55
+		echoBaseAlpha = 0.72
+	}
+	if ageMs >= life {
+		return 1.0, 1.0, 0.0, 0.0
+	}
+
+	t := ageMs / life
+	inv := 1.0 - t
+	easeOut := 1.0 - inv*inv
+	popScale = 1.0 + popBoost*math.Pow(inv, 2.2)
+	echoScale = 1.0 + (echoMax-1.0)*easeOut
+	echoAlpha = echoBaseAlpha * math.Pow(inv, 1.35)
+	if is100 {
+		milestoneGlow = 0.55 * inv * inv
+	} else if is50 {
+		milestoneGlow = 0.38 * inv * inv
+	}
+	return popScale, echoScale, echoAlpha, milestoneGlow
+}
+
 // drawObjects renders the falling fruits, droplets and bananas in the visible window.
 func (p *CatchPlayer) drawObjects(b *batch.QuadBatch, pfX, pfY, catcherY, scale, time, alpha float64) {
 	missFadeBeatmap := missFade * p.clockRate
@@ -201,6 +262,7 @@ func (p *CatchPlayer) drawObjects(b *batch.QuadBatch, pfX, pfY, catcherY, scale,
 	if settings.Gameplay.Catch != nil {
 		showAura = settings.Gameplay.Catch.ShowHyperDashAura
 	}
+	hyperPulse := 0.5 + 0.5*math.Sin((time/p.clockRate)*0.014)
 
 	startIdx := sort.Search(len(p.objects), func(i int) bool {
 		return p.objects[i].Time >= from
@@ -221,33 +283,29 @@ func (p *CatchPlayer) drawObjects(b *batch.QuadBatch, pfX, pfY, catcherY, scale,
 				continue
 			}
 			missAge := (time - o.Time) / p.clockRate
-			a = alpha * (1.0 - missAge/missFade)
-			if a <= 0 {
+			dropY, oRotExtra, aMult, darkVal := missedFruitVisuals(missAge, o.Index)
+			a = alpha * aMult
+			if a <= 0.005 {
 				continue
 			}
-			// osu!stable missed fruits accelerate downward with gravity, spin, and darken.
-			y += (0.28*missAge + 0.0018*missAge*missAge) * scale
-			oRotExtra := missAge * 0.006
-			if o.Index%2 == 0 {
-				oRotExtra = -oRotExtra
-			}
-			dark := float32(0.45 + 0.55*(1.0-missAge/missFade))
+			y += dropY * scale
+			dark := float32(darkVal)
 			x := pfX + o.X*scale
 			idx := paletteIndex(o.ColorIndex)
 			col := fruitColorAt(o.ColorIndex, a)
 			col = color2.NewRGBA(col.R*dark, col.G*dark, col.B*dark, col.A)
 			switch o.Type {
 			case ObjFruit:
-				drawFruitSkinRot(b, fruitTextures[idx], x, y, fruitD, o.Rotation+oRotExtra, col, a, false, 2*scale)
+				drawFruitSkinRot(b, fruitTextures[idx], x, y, fruitD, o.Rotation+oRotExtra, col, a, false, 0, 2*scale)
 			case ObjDroplet:
-				drawFruitSkinRot(b, "fruit-drop", x, y, fruitD*0.52, o.Rotation+oRotExtra, col, a, false, 1.5*scale)
+				drawFruitSkinRot(b, "fruit-drop", x, y, fruitD*0.52, o.Rotation+oRotExtra, col, a, false, 0, 1.5*scale)
 			case ObjTinyDroplet:
-				drawFruitSkinRot(b, "fruit-drop", x, y, fruitD*0.28, o.Rotation+oRotExtra, withAlpha(col, a*0.85), a*0.85, false, 1.0*scale)
+				drawFruitSkinRot(b, "fruit-drop", x, y, fruitD*0.28, o.Rotation+oRotExtra, withAlpha(col, a*0.85), a*0.85, false, 0, 1.0*scale)
 			case ObjBanana:
 				bd := fruitD * 0.90 * bananaFallScale(1.0, o.ScaleMult)
 				gold := bananaTintAt(o.ColorIndex, a)
 				gold = color2.NewRGBA(gold.R*dark, gold.G*dark, gold.B*dark, gold.A)
-				drawFruitSkinRot(b, "fruit-bananas", x, y, bd, o.Rotation+o.SpinRate+oRotExtra, gold, a, false, 1.5*scale)
+				drawFruitSkinRot(b, "fruit-bananas", x, y, bd, o.Rotation+o.SpinRate+oRotExtra, gold, a, false, 0, 1.5*scale)
 			}
 			continue
 		}
@@ -266,13 +324,13 @@ func (p *CatchPlayer) drawObjects(b *batch.QuadBatch, pfX, pfY, catcherY, scale,
 
 		switch o.Type {
 		case ObjFruit:
-			drawFruitSkinRot(b, fruitTextures[idx], x, y, fruitD, o.Rotation, col, a, o.HyperDash && showAura, 2*scale)
+			drawFruitSkinRot(b, fruitTextures[idx], x, y, fruitD, o.Rotation, col, a, o.HyperDash && showAura, hyperPulse, 2*scale)
 		case ObjDroplet:
 			dd := fruitD * 0.52
-			drawFruitSkinRot(b, "fruit-drop", x, y, dd, o.Rotation, col, a, o.HyperDash && showAura, 1.5*scale)
+			drawFruitSkinRot(b, "fruit-drop", x, y, dd, o.Rotation, col, a, o.HyperDash && showAura, hyperPulse, 1.5*scale)
 		case ObjTinyDroplet:
 			td := fruitD * 0.28
-			drawFruitSkinRot(b, "fruit-drop", x, y, td, o.Rotation, withAlpha(col, a*0.85), a*0.85, false, 1.0*scale)
+			drawFruitSkinRot(b, "fruit-drop", x, y, td, o.Rotation, withAlpha(col, a*0.85), a*0.85, false, 0, 1.0*scale)
 		case ObjBanana:
 			bd := fruitD * 0.90 * bananaFallScale(progress, o.ScaleMult)
 			spin := o.SpinRate
@@ -280,12 +338,55 @@ func (p *CatchPlayer) drawObjects(b *batch.QuadBatch, pfX, pfY, catcherY, scale,
 				spin = 2.0
 			}
 			gold := bananaTintAt(o.ColorIndex, a)
-			drawFruitSkinRot(b, "fruit-bananas", x, y, bd, o.Rotation+progress*spin, gold, a, false, 1.5*scale)
+			// Subtle warm golden shimmer halo behind falling banana shower fruits.
+			if glowRg := getCatchGlowRegion(); glowRg != nil {
+				b.SetAdditive(true)
+				b.SetColorM(bananaTintAt(o.ColorIndex, a*(0.24+0.08*hyperPulse)))
+				b.SetTranslation(vector.NewVec2d(x, y))
+				b.SetSubScale(1, 1)
+				b.SetScale(bd*0.72, bd*0.72)
+				b.SetRotation(0)
+				b.DrawUnit(*glowRg)
+				b.SetAdditive(false)
+			}
+			drawFruitSkinRot(b, "fruit-bananas", x, y, bd, o.Rotation+progress*spin, gold, a, false, 0, 1.5*scale)
 		}
 	}
 }
 
 var catchBeamTex *texture.TextureSingle
+var catchGlowTex *texture.TextureSingle
+
+// getCatchGlowRegion lazily builds a 64x64 silky-smooth radial glow texture for
+// plate landing splashes, banana shower shimmer, and combo milestone halos.
+func getCatchGlowRegion() *texture.TextureRegion {
+	if catchGlowTex == nil {
+		const size = 64
+		data := make([]byte, size*size*4)
+		half := float64(size-1) / 2.0
+		for y := 0; y < size; y++ {
+			dy := (float64(y) - half) / half
+			for x := 0; x < size; x++ {
+				dx := (float64(x) - half) / half
+				r2 := dx*dx + dy*dy
+				a := 0.0
+				if r2 < 1.0 {
+					edge := 1.0 - r2
+					a = math.Exp(-4.2*r2) * edge * edge
+				}
+				idx := (y*size + x) * 4
+				data[idx+0] = 0xFF
+				data[idx+1] = 0xFF
+				data[idx+2] = 0xFF
+				data[idx+3] = byte(clamp(a, 0, 1) * 255.0)
+			}
+		}
+		catchGlowTex = texture.NewTextureSingle(size, size, 0)
+		catchGlowTex.SetData(0, 0, size, size, data)
+	}
+	rg := catchGlowTex.GetRegion()
+	return &rg
+}
 
 // getCatchBeamRegion lazily builds a 64x128 silky-smooth tapered light plume
 // texture (pure white alpha-masked cone) so osu!stable catch hit-lighting never
@@ -435,31 +536,109 @@ func (p *CatchPlayer) drawCatcherBeam(b *batch.QuadBatch, pfX, catcherY, height,
 		b.SetTranslation(vector.NewVec2d(bx, catcherY-beamH*0.40))
 		b.SetScale(bw*0.44, beamH*0.42)
 		b.DrawUnit(*rg)
+
+		// Crisp plate landing splash/glow right where the fruit hits the catcher plate.
+		if age < splashLife {
+			if glowRg := getCatchGlowRegion(); glowRg != nil {
+				st := 1.0 - age/splashLife
+				sFade := st * st
+				splashW := baseW * (1.15 + 0.55*(1.0-st)) * (0.85 + 0.25*wMult)
+				splashH := baseW * 0.34 * (0.85 + 0.25*st)
+				var sCol color2.Color
+				if bm.isBanana {
+					sCol = bananaTintAt(bm.colorIdx, clamp(alpha*0.88*sFade, 0, 1))
+				} else {
+					sCol = fruitColorAt(bm.colorIdx, clamp(alpha*0.82*sFade, 0, 1))
+				}
+				b.SetColorM(sCol)
+				b.SetTranslation(vector.NewVec2d(bx, catcherY-2.0*scale))
+				b.SetSubScale(1, 1)
+				b.SetScale(splashW*0.62, splashH*0.58)
+				b.SetRotation(0)
+				b.DrawUnit(*glowRg)
+
+				b.SetColorM(color2.NewRGBA(1, 1, 1, f32(clamp(alpha*0.85*sFade, 0, 1))))
+				b.SetScale(splashW*0.32, splashH*0.30)
+				b.DrawUnit(*glowRg)
+			}
+		}
 	}
 	b.SetAdditive(false)
 }
 
 // drawCatcher draws the animated catcher sprite (fruit-catcher-idle / -fail /
-// -kiai frames with direction flip) in normal white plus an additive
-// [CatchTheBeat] HyperDash glow layer on top so skin colours stay intact.
+// -kiai frames with direction flip and subtle damped movement tilt) in normal
+// white plus an additive [CatchTheBeat] HyperDash outer glow/highlight layer so
+// skin sprite detail stays intact.
 func (p *CatchPlayer) drawCatcher(b *batch.QuadBatch, pfX, catcherY, scale, time, alpha float64) {
 	cSize := p.catcherSpriteSize(scale)
 	cx := pfX + p.catcherX*scale
 
-	baseCol := color2.NewRGBA(1, 1, 1, f32(alpha))
-	if p.hyperDash {
-		baseCol = hyperDashCatcherColor(alpha)
+	glow := p.hyperGlow
+	if p.hyperDash && glow < 0.85 {
+		glow = 1.0
 	}
-	if p.drawCatcherFrame(b, cx, catcherY, cSize, time, baseCol) {
+	glowPulse := 1.0 + 0.025*math.Sin((time/p.clockRate)*0.018)
+
+	tex := p.catcherFrameAt(time)
+	if tex != nil && tex.Width > 0 && tex.Height > 0 {
+		cH := cSize * float64(tex.Height) / float64(tex.Width)
+		topY := catcherY - cH*0.05
+		flipX := p.catcherFacing < 0
+		tilt := p.catcherTilt
+
+		// Additive HyperDash outer aura behind the normal catcher.
+		if glow > 0.01 {
+			b.SetAdditive(true)
+			gw := cSize * 1.08 * glowPulse
+			gh := cH * 1.08 * glowPulse
+			drawCatcherTex(b, tex, cx, topY-(gh-cH)*0.5, gw, gh, flipX, tilt, hyperDashCatcherColor(alpha*0.62*glow))
+			b.SetAdditive(false)
+		}
+
+		// Normal crisp catcher sprite preserving full skin colours & detail.
+		drawCatcherTex(b, tex, cx, topY, cSize, cH, flipX, tilt, color2.NewRGBA(1, 1, 1, f32(alpha)))
+
+		// Additive HyperDash rim highlight on top so edges gleam without washing out detail.
+		if glow > 0.01 {
+			b.SetAdditive(true)
+			hw := cSize * 1.01
+			hh := cH * 1.01
+			drawCatcherTex(b, tex, cx, topY-(hh-cH)*0.5, hw, hh, flipX, tilt, hyperDashCatcherColor(alpha*0.36*glow))
+			b.SetAdditive(false)
+		}
 		return
 	}
 
 	plateW := p.catcherWidth * scale
 	plateH := 10 * scale
+	if glow > 0.01 {
+		b.SetAdditive(true)
+		multimode.DrawRectCentered(b, cx, catcherY, plateW*1.12*glowPulse, plateH*1.8*glowPulse, hyperDashCatcherColor(alpha*0.60*glow))
+		b.SetAdditive(false)
+	}
 	multimode.DrawRectCentered(b, cx, catcherY, plateW, plateH, color2.NewRGBA(0.25, 0.85, 0.9, f32(alpha)))
 	multimode.DrawRectCentered(b, cx, catcherY+plateH, plateW*0.55, 5*scale, color2.NewRGBA(0.15, 0.55, 0.65, f32(alpha)))
 	multimode.DrawCircle(b, cx-float64(p.catcherFacing)*plateW*0.2, catcherY+18*scale, 9*scale, color2.NewRGBA(0.1, 0.35, 0.45, f32(alpha)))
 	multimode.DrawRectCentered(b, cx, catcherY+16*scale, 10*scale, 12*scale, color2.NewRGBA(0.1, 0.35, 0.45, f32(alpha)))
+}
+
+// drawCatcherTex draws a catcher frame centered horizontally at cx, top-aligned
+// at topY, with optional horizontal flip and subtle tilt rotation.
+func drawCatcherTex(b *batch.QuadBatch, tex *texture.TextureRegion, cx, topY, w, h float64, flipX bool, tilt float64, col color2.Color) {
+	if b == nil || tex == nil || tex.Texture == nil || w <= 0 || h <= 0 {
+		return
+	}
+	sub := *tex
+	if flipX {
+		sub.U1, sub.U2 = sub.U2, sub.U1
+	}
+	b.SetColorM(col)
+	b.SetSubScale(1, 1)
+	b.SetTranslation(vector.NewVec2d(cx, topY+h/2))
+	b.SetScale(w/2, h/2)
+	b.SetRotation(tilt)
+	b.DrawUnit(sub)
 }
 
 // kiaiActive reports whether `time` falls inside a kiai section.
@@ -498,22 +677,10 @@ func (p *CatchPlayer) catcherFrameAt(time float64) *texture.TextureRegion {
 	return frames[fi]
 }
 
-// drawCatcherFrame draws the current animated catcher frame with its plate edge
-// aligned to catcherY while preserving its native aspect ratio.
-func (p *CatchPlayer) drawCatcherFrame(b *batch.QuadBatch, cx, catcherY, cSize, time float64, col color2.Color) bool {
-	tex := p.catcherFrameAt(time)
-	if tex == nil || tex.Width <= 0 || tex.Height <= 0 {
-		return false
-	}
-	cH := cSize * float64(tex.Height) / float64(tex.Width)
-	topY := catcherY - cH*0.05
-	return multimode.DrawSkinTextureFlipped(b, tex, cx-cSize/2, topY, cSize, cH, p.catcherFacing < 0, false, col)
-}
-
 // drawFruitSkinRot draws an osu!stable Catch fruit/droplet rotated by rot:
-// optional enlarged [CatchTheBeat] HyperDashFruit sprite behind, tinted body,
-// and untinted "-overlay" layer on top at full alpha.
-func drawFruitSkinRot(b *batch.QuadBatch, name string, x, y, d, rot float64, col color2.Color, a float64, hyperDash bool, ringW float64) {
+// optional pulsing additive HyperDash aura + enlarged [CatchTheBeat] HyperDashFruit
+// border behind, tinted body, and untinted "-overlay" layer on top at full alpha.
+func drawFruitSkinRot(b *batch.QuadBatch, name string, x, y, d, rot float64, col color2.Color, a float64, hyperDash bool, hyperPulse float64, ringW float64) {
 	body := name
 	hasBody := skin.GetTexture(body) != nil
 	if !hasBody && body != "fruit-drop" && body != "fruit-bananas" {
@@ -525,6 +692,9 @@ func drawFruitSkinRot(b *batch.QuadBatch, name string, x, y, d, rot float64, col
 	if !hasBody {
 		r := d / 2
 		if hyperDash {
+			b.SetAdditive(true)
+			multimode.DrawCircle(b, x, y, r*(1.24+0.07*hyperPulse), hyperDashFruitColor(a*(0.28+0.16*hyperPulse)))
+			b.SetAdditive(false)
 			multimode.DrawCircle(b, x, y, r*1.16, hyperDashFruitColor(a))
 		}
 		multimode.DrawCircle(b, x, y, r, col)
@@ -541,8 +711,13 @@ func drawFruitSkinRot(b *batch.QuadBatch, name string, x, y, d, rot float64, col
 		}
 	}
 
-	// osu!stable HyperDash fruit border: enlarged copy of the fruit sprite behind it.
+	// osu!stable HyperDash fruit: smooth pulsing additive outer aura + crisp 1.16x border behind.
 	if hyperDash {
+		auraScale := 1.22 + 0.07*hyperPulse
+		auraAlpha := a * (0.28 + 0.16*hyperPulse)
+		b.SetAdditive(true)
+		multimode.DrawSkinTextureRot(b, body, x, y, w*auraScale, h*auraScale, rot, hyperDashFruitColor(auraAlpha))
+		b.SetAdditive(false)
 		multimode.DrawSkinTextureRot(b, body, x, y, w*1.16, h*1.16, rot, hyperDashFruitColor(a))
 	}
 
@@ -616,7 +791,7 @@ func (p *CatchPlayer) drawPlateFruits(b *batch.QuadBatch, pfX, catcherY, scale, 
 		px := cx + (o.CatchOffsetX+p.pileSway*swayFactor)*scale
 		// Rest the fruit cleanly ON TOP of the plate surface, stacking overlapping fruits upward.
 		py := catcherY - d*0.38 - o.CatchOffsetY*scale - bounceY
-		drawFruitSkinRot(b, name, px, py, d*bounceScale, o.Rotation+p.pileSway*0.012*swayFactor, col, alpha, o.HyperDash && showAura, 1.2*scale)
+		drawFruitSkinRot(b, name, px, py, d*bounceScale, o.Rotation+p.pileSway*0.012*swayFactor, col, alpha, o.HyperDash && showAura, 0.5, 1.2*scale)
 	}
 }
 
@@ -693,12 +868,13 @@ func (p *CatchPlayer) drawParticles(b *batch.QuadBatch, pfX, catcherY, scale, al
 			d = fruitD * 0.85
 			col = bananaTintAt(pt.colorIdx, a)
 		}
-		drawFruitSkinRot(b, name, x, y, d, pt.rot, col, a, pt.hyperDash && showAura, 1.2*scale)
+		drawFruitSkinRot(b, name, x, y, d, pt.rot, col, a, pt.hyperDash && showAura, 0.3, 1.2*scale)
 	}
 }
 
-// drawCombo draws the floating combo counter above the catcher, popping slightly
-// on each catch with a translucent tinted echo behind it.
+// drawCombo draws the floating combo counter above the catcher, popping smoothly
+// on each catch (with subtle extra boost on 50/100/... milestones) and a luminous
+// additive echo behind it.
 func (p *CatchPlayer) drawCombo(b *batch.QuadBatch, pfX, catcherY, scale, time, alpha float64) {
 	if p.combo <= 0 {
 		return
@@ -711,16 +887,8 @@ func (p *CatchPlayer) drawCombo(b *batch.QuadBatch, pfX, catcherY, scale, time, 
 	cy := catcherY - comboYOff*scale
 	text := strconv.Itoa(int(p.combo))
 
-	pop := 1.0
-	echoScale := 1.0
-	echoAlpha := 0.0
-	if age := (time - p.lastCatchTime) / p.clockRate; age >= 0 && age < comboPopLife {
-		t := age / comboPopLife
-		easeOut := 1.0 - (1.0-t)*(1.0-t)
-		pop += comboPopScale * (1.0 - easeOut)
-		echoScale = 1.0 + (comboEchoMult-1.0)*easeOut
-		echoAlpha = 0.60 * (1.0 - t)
-	}
+	age := (time - p.lastCatchTime) / p.clockRate
+	pop, echoScale, echoAlpha, milestoneGlow := comboPopMetrics(p.combo, age)
 
 	size := 34.0 * scale * pop
 	rawCol := fruitColorAt(p.lastCatchColorIdx, alpha)
@@ -733,22 +901,40 @@ func (p *CatchPlayer) drawCombo(b *batch.QuadBatch, pfX, catcherY, scale, time, 
 	)
 	echo := withAlpha(rawCol, alpha*echoAlpha)
 
+	if milestoneGlow > 0.005 {
+		if glowRg := getCatchGlowRegion(); glowRg != nil {
+			b.SetAdditive(true)
+			b.SetColorM(withAlpha(col, alpha*milestoneGlow))
+			b.SetTranslation(vector.NewVec2d(cx, cy))
+			b.SetSubScale(1, 1)
+			haloR := size * (1.25 + 0.35*(echoScale-1.0))
+			b.SetScale(haloR, haloR*0.65)
+			b.SetRotation(0)
+			b.DrawUnit(*glowRg)
+			b.SetAdditive(false)
+		}
+	}
+
 	f := skin.GetFont("combo")
 	if f == nil {
 		f = skin.GetFont("score")
 	}
 	if f == nil {
 		if echoAlpha > 0.001 {
+			b.SetAdditive(true)
 			multimode.DrawTextCentered(b, text, cx, cy, size*echoScale, echo)
+			b.SetAdditive(false)
 		}
 		multimode.DrawTextCentered(b, text, cx, cy, size, col)
 		return
 	}
 
 	if echoAlpha > 0.001 {
+		b.SetAdditive(true)
 		b.ResetTransform()
 		b.SetColorM(color2.NewL(1))
 		f.DrawOriginRotationColor(b, cx, cy, vector.Centre, size*echoScale, 0, false, echo, text)
+		b.SetAdditive(false)
 	}
 	b.ResetTransform()
 	b.SetColorM(color2.NewL(1))

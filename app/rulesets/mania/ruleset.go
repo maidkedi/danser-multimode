@@ -46,14 +46,17 @@ type ManiaPlayer struct {
 	inputIdx   int
 	isAutoplay bool
 
-	keyStates      []bool
-	colFlashTime   []float64
-	colReleaseTime []float64
-	keyLabels      []string
-	burstTimes     []float64
-	comboPopTime   float64
-	comboBreakVal  int64
-	comboBreakTime float64
+	keyStates        []bool
+	colFlashTime     []float64
+	colReleaseTime   []float64
+	colHoldStartTime []float64
+	keyLabels        []string
+	burstTimes       []float64
+	comboPopTime     float64
+	comboBreakVal    int64
+	comboBreakTime   float64
+	holdComboBlend   float64
+	displayHP        float64
 
 	lastJudgeText string
 	lastJudgeCol  color2.Color
@@ -202,19 +205,21 @@ func NewManiaPlayer(bMap *beatmap.BeatMap, replayFrames []*rplpa.ReplayData, pla
 		barLines:       barLines,
 		barLineScrolls: barLineScrolls,
 		refBase:        MostCommonBeatLength(bMap, notes),
-		keyStates:      make([]bool, keyCount),
-		keyPressCounts: make([]int64, keyCount),
-		colFlashTime:   make([]float64, keyCount),
-		colReleaseTime: make([]float64, keyCount),
-		keyLabels:      buildKeyLabels(keyCount),
-		burstTimes:     make([]float64, keyCount),
-		lastJudgeCol:   color2.NewRGBA(1, 1, 1, 1),
-		scoreTime:      time.Now(),
+		keyStates:        make([]bool, keyCount),
+		keyPressCounts:   make([]int64, keyCount),
+		colFlashTime:     make([]float64, keyCount),
+		colReleaseTime:   make([]float64, keyCount),
+		colHoldStartTime: make([]float64, keyCount),
+		keyLabels:        buildKeyLabels(keyCount),
+		burstTimes:       make([]float64, keyCount),
+		lastJudgeCol:     color2.NewRGBA(1, 1, 1, 1),
+		scoreTime:        time.Now(),
 	}
 
 	for i := range p.burstTimes {
 		p.burstTimes[i] = -1e9
 		p.colReleaseTime[i] = -1e9
+		p.colHoldStartTime[i] = -1e9
 	}
 	p.comboPopTime = -1e9
 	p.comboBreakTime = -1e9
@@ -381,6 +386,7 @@ func (p *ManiaPlayer) Update(time float64) {
 
 	p.advanceNotes(time, wMiss)
 	p.recompute()
+	p.updateVisualState(time, dt)
 
 	// Advance the real mania strain simulation for live PP / StrainGraph.
 	if p.strainCalc != nil {
@@ -423,6 +429,55 @@ func (p *ManiaPlayer) updateLivePP(dt float64) {
 	const tauMs = 350.0
 	k := 1.0 - math.Exp(-dt/tauMs)
 	p.livePP += (target - p.livePP) * k
+}
+
+// updateVisualState advances smooth 60fps visual-only animations (ColourHold
+// blend and vertical HP bar interpolation) in real time without affecting
+// mechanical scoring or fail checks.
+func (p *ManiaPlayer) updateVisualState(time, dt float64) {
+	anyHolding := false
+	for i := p.firstActive; i < len(p.notes); i++ {
+		n := p.notes[i]
+		if n.StartTime > time+500 && !n.Holding {
+			break
+		}
+		if n.IsHold && n.Holding && !n.TailJudged {
+			anyHolding = true
+			break
+		}
+	}
+
+	targetBlend := 0.0
+	if anyHolding {
+		targetBlend = 1.0
+	}
+
+	realDt := dt / multimode.ClockRate(p.mods)
+	if dt <= 0 || dt > 500 || realDt <= 0 {
+		p.holdComboBlend = targetBlend
+		p.displayHP = p.hp
+		return
+	}
+
+	const holdBlendDurationMs = 80.0
+	step := realDt / holdBlendDurationMs
+	if p.holdComboBlend < targetBlend {
+		p.holdComboBlend = math.Min(targetBlend, p.holdComboBlend+step)
+	} else if p.holdComboBlend > targetBlend {
+		p.holdComboBlend = math.Max(targetBlend, p.holdComboBlend-step)
+	}
+
+	const hpTauMs = 80.0
+	k := 1.0 - math.Exp(-realDt/hpTauMs)
+	p.displayHP += (p.hp - p.displayHP) * k
+	if math.Abs(p.hp-p.displayHP) < 1e-4 {
+		p.displayHP = p.hp
+	}
+	if p.displayHP < 0 {
+		p.displayHP = 0
+	} else if p.displayHP > 1 {
+		p.displayHP = 1
+	}
 }
 
 func (p *ManiaPlayer) applyReplayEvent(ev InputEvent, wMax, w300, w200, w100, w50, wMiss float64) {
@@ -569,6 +624,9 @@ func (p *ManiaPlayer) judgeHead(col int, t float64, wMax, w300, w200, w100, w50,
 	if target.IsHold && res != judgeMiss {
 		target.Holding = true
 		p.nextTick[target.Index] = t + 100.0
+		if col >= 0 && col < len(p.colHoldStartTime) {
+			p.colHoldStartTime[col] = t
+		}
 	}
 }
 
@@ -1037,12 +1095,16 @@ func (p *ManiaPlayer) Reset() {
 	for i := range p.colReleaseTime {
 		p.colReleaseTime[i] = -1e9
 	}
+	for i := range p.colHoldStartTime {
+		p.colHoldStartTime[i] = -1e9
+	}
 	for i := range p.burstTimes {
 		p.burstTimes[i] = -1e9
 	}
 	p.comboPopTime = -1e9
 	p.comboBreakVal = 0
 	p.comboBreakTime = -1e9
+	p.holdComboBlend = 0
 
 	p.CountGeki = 0
 	p.Count300 = 0
@@ -1053,6 +1115,7 @@ func (p *ManiaPlayer) Reset() {
 	p.combo = 0
 	p.maxCombo = 0
 	p.hp = 1.0
+	p.displayHP = 1.0
 	p.scoreSum = 0
 	p.baseScore = 0
 	p.bonusScore = 0
