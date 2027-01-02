@@ -118,6 +118,8 @@ type TaikoPlayer struct {
 	wasClear           bool
 	clearToggleTime    float64
 	comboMilestoneTime float64
+	cachedCombo        int64
+	cachedComboStr     string
 	lastKiaiSpark      float64
 	lastHitTime      float64
 	lastHitDelta     float64
@@ -452,11 +454,16 @@ func (p *TaikoPlayer) handleInput(ev inputEvent) {
 		} else {
 			p.score += p.lastBigScore
 		}
+		if ev.time == p.lastBigHitTime {
+			if p.lastBigNote.Result == 300 {
+				p.countGeki++
+			} else if p.lastBigNote.Result == 100 {
+				p.countKatu++
+			}
+		}
 		if p.lastBigNote.Result == 300 {
-			p.countGeki++
 			p.replaceOrPushJudgement("300k", colGreat, ev.time)
 		} else if p.lastBigNote.Result == 100 {
-			p.countKatu++
 			p.replaceOrPushJudgement("100k", colGood, ev.time)
 		}
 		p.spawnHitSparks(ev.time, ev.isKat, true, p.isKiaiAt(ev.time))
@@ -626,11 +633,21 @@ func (p *TaikoPlayer) earliestNoteCandidate(evTime float64) (int, float64) {
 }
 
 func (p *TaikoPlayer) judgeHit(n *TaikoNote, result int, evTime float64, isKat, isLeft bool) {
+	p.combo++
+	if p.combo > p.maxCombo {
+		p.maxCombo = p.combo
+	}
+	if isComboMilestone(p.combo) {
+		p.comboMilestoneTime = evTime
+	}
+
 	base := 150.0
+	tierStep := 40.0
 	if result == 300 {
 		base = 300.0
+		tierStep = 80.0
 	}
-	hitScore := int64(math.Floor((base + math.Floor(base*0.25*p.comboBonusTier())) * p.kiaiMultiplier(evTime) * p.modMultiplier()))
+	hitScore := int64(math.Floor((base + tierStep*p.comboBonusTier()) * p.kiaiMultiplier(evTime) * p.modMultiplier()))
 
 	if n.IsBig {
 		p.lastBigNote = n
@@ -638,14 +655,6 @@ func (p *TaikoPlayer) judgeHit(n *TaikoNote, result int, evTime float64, isKat, 
 		p.lastBigIsKat = isKat
 		p.lastBigIsLeft = isLeft
 		p.lastBigScore = hitScore
-	}
-
-	p.combo++
-	if p.combo > p.maxCombo {
-		p.maxCombo = p.combo
-	}
-	if isComboMilestone(p.combo) {
-		p.comboMilestoneTime = evTime
 	}
 
 	if result == 300 {
@@ -937,6 +946,8 @@ func (p *TaikoPlayer) Reset() {
 	p.wasClear = false
 	p.clearToggleTime = noDrumFlash
 	p.comboMilestoneTime = noDrumFlash
+	p.cachedCombo = -1
+	p.cachedComboStr = ""
 	p.lastKiaiSpark = noDrumFlash
 	p.lastHitTime = 0
 	p.lastHitDelta = 0

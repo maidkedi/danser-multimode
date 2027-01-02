@@ -365,7 +365,9 @@ func (p *CatchPlayer) drawObjects(b *batch.QuadBatch, pfX, pfY, catcherY, scale,
 }
 
 var catchBeamTex *texture.TextureSingle
+var catchBeamReg texture.TextureRegion
 var catchGlowTex *texture.TextureSingle
+var catchGlowReg texture.TextureRegion
 
 // getCatchGlowRegion lazily builds a 64x64 silky-smooth radial glow texture for
 // plate landing splashes, banana shower shimmer, and combo milestone halos.
@@ -393,9 +395,9 @@ func getCatchGlowRegion() *texture.TextureRegion {
 		}
 		catchGlowTex = texture.NewTextureSingle(size, size, 0)
 		catchGlowTex.SetData(0, 0, size, size, data)
+		catchGlowReg = catchGlowTex.GetRegion()
 	}
-	rg := catchGlowTex.GetRegion()
-	return &rg
+	return &catchGlowReg
 }
 
 // getCatchBeamRegion lazily builds a 64x128 silky-smooth tapered light plume
@@ -433,9 +435,9 @@ func getCatchBeamRegion() *texture.TextureRegion {
 		}
 		catchBeamTex = texture.NewTextureSingle(w, h, 0)
 		catchBeamTex.SetData(0, 0, w, h, data)
+		catchBeamReg = catchBeamTex.GetRegion()
 	}
-	rg := catchBeamTex.GetRegion()
-	return &rg
+	return &catchBeamReg
 }
 
 // drawGhostTrail draws the animated catcher afterimages fading over ghostLife ms.
@@ -687,6 +689,29 @@ func (p *CatchPlayer) catcherFrameAt(time float64) *texture.TextureRegion {
 	return frames[fi]
 }
 
+// fruitOverlayName returns the "-overlay" skin texture name without allocating
+// a new string on every fruit draw call.
+func fruitOverlayName(body string) string {
+	switch body {
+	case "fruit-apple":
+		return "fruit-apple-overlay"
+	case "fruit-grapes":
+		return "fruit-grapes-overlay"
+	case "fruit-orange":
+		return "fruit-orange-overlay"
+	case "fruit-pear":
+		return "fruit-pear-overlay"
+	case "fruit-drop":
+		return "fruit-drop-overlay"
+	case "fruit-bananas":
+		return "fruit-bananas-overlay"
+	case "fruit-ryuuta":
+		return "fruit-ryuuta-overlay"
+	default:
+		return body + "-overlay"
+	}
+}
+
 // drawFruitSkinRot draws an osu!stable Catch fruit/droplet rotated by rot:
 // optional pulsing additive HyperDash aura + enlarged [CatchTheBeat] HyperDashFruit
 // border behind, tinted body, and untinted "-overlay" layer on top at full alpha.
@@ -732,7 +757,7 @@ func drawFruitSkinRot(b *batch.QuadBatch, name string, x, y, d, rot float64, col
 	}
 
 	multimode.DrawSkinTextureRot(b, body, x, y, w, h, rot, col)
-	multimode.DrawSkinTextureRot(b, body+"-overlay", x, y, w, h, rot, color2.NewRGBA(1, 1, 1, f32(a)))
+	multimode.DrawSkinTextureRot(b, fruitOverlayName(body), x, y, w, h, rot, color2.NewRGBA(1, 1, 1, f32(a)))
 }
 
 // catchHiddenAlpha is the osu!stable Hidden fade-out for falling fruits: fully
@@ -895,7 +920,11 @@ func (p *CatchPlayer) drawCombo(b *batch.QuadBatch, pfX, catcherY, scale, time, 
 
 	cx := pfX + p.catcherX*scale
 	cy := catcherY - comboYOff*scale
-	text := strconv.Itoa(int(p.combo))
+	if p.combo != p.comboTextVal {
+		p.comboTextVal = p.combo
+		p.comboText = strconv.Itoa(int(p.combo))
+	}
+	text := p.comboText
 
 	age := (time - p.lastCatchTime) / p.clockRate
 	pop, echoScale, echoAlpha, milestoneGlow := comboPopMetrics(p.combo, age)

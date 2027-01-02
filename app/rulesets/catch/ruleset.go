@@ -154,6 +154,10 @@ type CatchPlayer struct {
 	lastCatchTime     float64
 	lastCatchColorIdx int
 
+	// Cached combo string to avoid per-frame strconv.Itoa heap allocations.
+	comboText    string
+	comboTextVal int64
+
 	ar            float64
 	diffMult      float64
 	modScoreMult  float64
@@ -602,6 +606,10 @@ func (p *CatchPlayer) judgeUpTo(time float64) {
 			}
 		case ObjBanana:
 			if caught {
+				// Note: legacy osu!stable .osr files store completed-combo-end fruits in
+				// CountGeki (while osu! web/lazer exports write CountGeki=0). We track
+				// caught bananas in countGeki for display only; accuracy, grade, and
+				// score are unaffected.
 				p.countGeki++
 				p.score += 1100
 				kiaiNow := p.kiaiActive(o.Time)
@@ -1113,6 +1121,8 @@ func (p *CatchPlayer) Reset() {
 	p.relaxCursorActive = false
 	p.lastCatchTime = -1e9
 	p.lastCatchColorIdx = 0
+	p.comboText = ""
+	p.comboTextVal = -1
 	p.lastGhostTime = -1e9
 	p.lastTime = 0
 	p.curStars = 0

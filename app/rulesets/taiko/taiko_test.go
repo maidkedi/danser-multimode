@@ -1,6 +1,7 @@
 package taiko
 
 import (
+	"math"
 	"strconv"
 	"testing"
 
@@ -450,5 +451,93 @@ func TestTaikoComboMilestoneAndBeatPulse(t *testing.T) {
 	p.Reset()
 	if p.comboMilestoneTime > noDrumFlash+1 {
 		t.Fatalf("expected comboMilestoneTime reset, got %v", p.comboMilestoneTime)
+	}
+}
+
+func TestTaikoScoreV1ComboTiersAndGekiAccounting(t *testing.T) {
+	b := beatmap.NewBeatMap()
+	b.Mode = 1
+	b.Diff = difficulty.NewDifficulty(5, 5, 5, 5)
+	b.Timings.AddPoint(0, 500, 1, 1, 1, 4, false, false, false)
+	b.Timings.FinalizePoints()
+	// 100 normal Don notes -> combo 1..100, verify exact osu!stable ScoreV1 tier steps (+80 per 10-combo tier).
+	for i := 0; i < 100; i++ {
+		ts := 500 + i*100
+		b.HitObjects = append(b.HitObjects,
+			objects.CreateObject([]string{"256", "192", strconv.Itoa(ts), "1", "0", "0:0:0:0:"}))
+	}
+	p := NewTaikoPlayer(b, nil, "ScoreV1", difficulty.None)
+	for tm := 0.0; tm <= 11000.0; tm += 10.0 {
+		p.Update(tm)
+	}
+	// Combo 1..9 (9 notes): 300 each; 10..19 (10 notes): 380; ... 90..99 (10 notes): 1020; combo 100 (1 note): 1100.
+	wantScore := int64(9*300 + 10*(380+460+540+620+700+780+860+940+1020) + 1100)
+	if p.score != wantScore {
+		t.Fatalf("ScoreV1 100-combo sum = %d, want %d", p.score, wantScore)
+	}
+
+	// Same-frame Big Note double-hit increments CountGeki, staggered (+10ms) grants 2x score without CountGeki.
+	bBig := beatmap.NewBeatMap()
+	bBig.Mode = 1
+	bBig.Diff = difficulty.NewDifficulty(5, 5, 5, 5)
+	bBig.HitObjects = append(bBig.HitObjects,
+		objects.CreateObject([]string{"256", "192", "500", "1", "4", "0:0:0:0:"}),
+		objects.CreateObject([]string{"256", "192", "1000", "1", "4", "0:0:0:0:"}),
+	)
+	frames := []*rplpa.ReplayData{
+		{Time: 500, KeyPressed: &rplpa.KeyPressed{LeftClick: true, Key1: true}}, // dt=0 -> Geki++ & 2x score
+		{Time: 50, KeyPressed: &rplpa.KeyPressed{}},
+		{Time: 450, KeyPressed: &rplpa.KeyPressed{LeftClick: true}}, // t=1000
+		{Time: 10, KeyPressed: &rplpa.KeyPressed{LeftClick: true, Key1: true}}, // dt=10ms -> 2x score, no Geki
+		{Time: 50, KeyPressed: &rplpa.KeyPressed{}},
+	}
+	pBig := NewTaikoPlayer(bBig, frames, "Geki", difficulty.None)
+	for tm := 0.0; tm <= 1200.0; tm += 10.0 {
+		pBig.Update(tm)
+	}
+	if pBig.countGeki != 1 || pBig.count300 != 2 || pBig.score != 1200 {
+		t.Fatalf("big note geki/score mismatch: geki=%d 300=%d score=%d (want 1, 2, 1200)",
+			pBig.countGeki, pBig.count300, pBig.score)
+	}
+}
+
+func TestTaikoDegenerateSVAndConvertHardening(t *testing.T) {
+	if notes, barlines := ConvertBeatmap(nil, difficulty.None); notes != nil || barlines != nil {
+		t.Fatalf("expected nil for nil beatmap, got %d notes %d barlines", len(notes), len(barlines))
+	}
+
+	b := beatmap.NewBeatMap()
+	b.Mode = 0 // std convert
+	b.Diff = difficulty.NewDifficulty(5, 5, 5, 5)
+	b.Timings.SliderMult = 0 // degenerate 0 SM
+	b.Timings.TickRate = 0   // degenerate 0 tick rate
+	b.Timings.AddPoint(0, 500, 1, 1, 1, 0, false, false, false)      // 0 signature
+	b.Timings.AddPoint(500, -10000, 1, 1, 1, 4, true, false, false)  // extreme slow SV
+	b.Timings.AddPoint(1000, -0.01, 1, 1, 1, 4, true, false, false)  // extreme fast SV
+	b.Timings.FinalizePoints()
+	b.HitObjects = append(b.HitObjects,
+		objects.CreateObject([]string{"100", "192", "500", "1", "0", "0:0:0:0:"}),
+		objects.CreateObject([]string{"256", "192", "1500", "8", "0", "1200"}), // inverted spinner end < start
+	)
+
+	notes, barlines := ConvertBeatmap(b, difficulty.None)
+	if len(notes) != 2 {
+		t.Fatalf("expected 2 converted notes, got %d", len(notes))
+	}
+	for _, n := range notes {
+		if math.IsNaN(n.ScrollSpeed) || math.IsInf(n.ScrollSpeed, 0) || n.ScrollSpeed <= 0 {
+			t.Fatalf("invalid note ScrollSpeed: %v", n.ScrollSpeed)
+		}
+		if n.EndTime < n.StartTime {
+			t.Fatalf("note EndTime (%v) < StartTime (%v)", n.EndTime, n.StartTime)
+		}
+	}
+	if len(barlines) == 0 {
+		t.Fatal("expected barlines to be generated despite 0 signature")
+	}
+	for _, bl := range barlines {
+		if math.IsNaN(bl.ScrollSpeed) || math.IsInf(bl.ScrollSpeed, 0) || bl.ScrollSpeed <= 0 {
+			t.Fatalf("invalid barline ScrollSpeed: %v", bl.ScrollSpeed)
+		}
 	}
 }

@@ -105,7 +105,17 @@ func (r *LegacyRandom) NextRange(lo, hi float64) float64 {
 }
 
 func clamp(v, lo, hi float64) float64 {
+	if math.IsNaN(v) {
+		return lo
+	}
 	return math.Max(lo, math.Min(hi, v))
+}
+
+func sanitizeX(x float64) float64 {
+	if math.IsNaN(x) || math.IsInf(x, 0) {
+		return playfieldWidth / 2
+	}
+	return clamp(x, 0, playfieldWidth)
 }
 
 // catchScale is LegacyRulesetExtensions.CalculateScaleFromCircleSize for catch
@@ -126,6 +136,9 @@ func CatcherWidth(cs float64) float64 {
 // HR multiplies by 1.3 and caps at 10 (the min(10, cs*1.3) clamp), then clamps
 // into [0, 10].
 func effectiveCS(bMap *beatmap.BeatMap, mods difficulty.Modifier) float64 {
+	if bMap == nil || bMap.Diff == nil {
+		return 5.0
+	}
 	cs := bMap.Diff.GetCS()
 	if mods.Active(difficulty.HardRock) {
 		cs *= 1.3
@@ -207,7 +220,7 @@ func addCircle(o *objects.Circle, colorIdx int, newCombo bool, out *[]*CatchObje
 	*out = append(*out, &CatchObject{
 		Type:       ObjFruit,
 		Time:       o.GetStartTime(),
-		X:          clamp(float64(o.GetStartPosition().X), 0, playfieldWidth),
+		X:          sanitizeX(float64(o.GetStartPosition().X)),
 		ColorIndex: colorIdx,
 		HitSound:   o.HitSound,
 		NewCombo:   newCombo,
@@ -220,11 +233,11 @@ func addSlider(bMap *beatmap.BeatMap, s *objects.Slider, rng *LegacyRandom, colo
 	startTime := s.GetStartTime()
 	endTime := s.GetEndTime()
 	totalDuration := endTime - startTime
-	if totalDuration <= 0 {
+	if math.IsNaN(startTime) || math.IsNaN(endTime) || math.IsInf(totalDuration, 0) || totalDuration <= 0 {
 		*out = append(*out, &CatchObject{
 			Type:       ObjFruit,
 			Time:       startTime,
-			X:          clamp(float64(s.GetStartPosition().X), 0, playfieldWidth),
+			X:          sanitizeX(float64(s.GetStartPosition().X)),
 			ColorIndex: colorIdx,
 			NewCombo:   newCombo,
 		})
@@ -271,25 +284,32 @@ func addSlider(bMap *beatmap.BeatMap, s *objects.Slider, rng *LegacyRandom, colo
 			}
 		}
 	} else {
-		pt := bMap.Timings.GetPointAt(startTime)
-		baseBeatLen := pt.GetBaseBeatLength()
-		if baseBeatLen <= 0 {
-			baseBeatLen = 500
-		}
-		tickRate := bMap.Timings.TickRate
-		if tickRate <= 0 {
-			tickRate = 1
+		baseBeatLen := 500.0
+		tickRate := 1.0
+		if bMap != nil && bMap.Timings != nil {
+			if bMap.Timings.HasPoints() {
+				pt := bMap.Timings.GetPointAt(startTime)
+				if bl := pt.GetBaseBeatLength(); !math.IsNaN(bl) && !math.IsInf(bl, 0) && bl > 0 {
+					baseBeatLen = bl
+				}
+			}
+			if tr := bMap.Timings.TickRate; !math.IsNaN(tr) && !math.IsInf(tr, 0) && tr > 0 {
+				tickRate = tr
+			}
 		}
 		tickInterval := baseBeatLen / tickRate
-		if tickInterval < 10 {
+		if math.IsNaN(tickInterval) || math.IsInf(tickInterval, 0) || tickInterval < 10 {
 			tickInterval = 10
 		}
 
+		const maxFallbackTicks = 10000
+		tickCount := 0
 		for span := 0; span < spans; span++ {
 			spanStart := startTime + float64(span)*spanDuration
 			spanEnd := spanStart + spanDuration
-			for t := spanStart + tickInterval; t < spanEnd-10; t += tickInterval {
+			for t := spanStart + tickInterval; t < spanEnd-10 && tickCount < maxFallbackTicks; t += tickInterval {
 				events = append(events, ev{time: t, kind: evTick})
+				tickCount++
 			}
 			if span < spans-1 {
 				events = append(events, ev{time: spanEnd, kind: evRepeat})
@@ -302,7 +322,11 @@ func addSlider(bMap *beatmap.BeatMap, s *objects.Slider, rng *LegacyRandom, colo
 
 	posXAt := func(t float64) float64 {
 		ct := clamp(t, startTime, endTime)
-		return clamp(float64(s.GetPositionAt(ct).X), 0, playfieldWidth)
+		x := float64(s.GetPositionAt(ct).X)
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return sanitizeX(float64(s.GetStartPosition().X))
+		}
+		return clamp(x, 0, playfieldWidth)
 	}
 
 	var lastEvent *ev
@@ -312,15 +336,17 @@ func addSlider(bMap *beatmap.BeatMap, s *objects.Slider, rng *LegacyRandom, colo
 		// LegacyLastTick — never between LegacyLastTick and Tail.
 		if lastEvent != nil && e.kind != evTail {
 			gap := math.Trunc(e.time) - math.Trunc(lastEvent.time)
-			if gap > tinyGapThreshold {
+			if !math.IsNaN(gap) && !math.IsInf(gap, 0) && gap > tinyGapThreshold {
 				step := gap
 				for step > tinyIntervalLimit {
 					step /= 2
 				}
-				for dt := step; dt < gap; dt += step {
-					tt := lastEvent.time + dt
-					x := clamp(posXAt(tt)+rng.NextRange(-20, 20), 0, playfieldWidth)
-					*out = append(*out, &CatchObject{Type: ObjTinyDroplet, Time: tt, X: x, ColorIndex: colorIdx})
+				if step > 0 {
+					for dt := step; dt < gap; dt += step {
+						tt := lastEvent.time + dt
+						x := clamp(posXAt(tt)+rng.NextRange(-20, 20), 0, playfieldWidth)
+						*out = append(*out, &CatchObject{Type: ObjTinyDroplet, Time: tt, X: x, ColorIndex: colorIdx})
+					}
 				}
 			}
 		}
@@ -352,18 +378,24 @@ func addSpinner(o *objects.Spinner, rng *LegacyRandom, colorIdx int, out *[]*Cat
 	start := math.Trunc(o.GetStartTime())
 	end := math.Trunc(o.GetEndTime())
 	spacing := o.GetEndTime() - o.GetStartTime()
+	if math.IsNaN(spacing) || math.IsInf(spacing, 0) || spacing <= 0 {
+		return
+	}
 	for spacing > tinyIntervalLimit {
 		spacing /= 2
 	}
 	if spacing <= 0 {
 		return
 	}
-	for t := start; t <= end; t += spacing {
+	const maxBananas = 20000
+	count := 0
+	for t := start; t <= end && count < maxBananas; t += spacing {
 		x := float64(float32(rng.NextDouble() * playfieldWidth))
 		rng.Next() // osu!stable random banana type
 		rng.Next() // osu!stable random banana rotation
 		rng.Next() // osu!stable random banana colour
 		*out = append(*out, &CatchObject{Type: ObjBanana, Time: t, X: clamp(x, 0, playfieldWidth), ColorIndex: colorIdx})
+		count++
 	}
 }
 
@@ -371,6 +403,9 @@ func addSpinner(o *objects.Spinner, rng *LegacyRandom, colorIdx int, out *[]*Cat
 // osu!standard converts), then applies the mod offsets and the hyperdash pass,
 // and stamps stable time-ordered indices.
 func ConvertBeatmap(bMap *beatmap.BeatMap, mods difficulty.Modifier) []*CatchObject {
+	if bMap == nil {
+		return nil
+	}
 	cs := effectiveCS(bMap, mods)
 	_ = catchScale(cs)
 

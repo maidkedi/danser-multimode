@@ -1124,3 +1124,105 @@ func TestManiaAnimationPolishHelpers(t *testing.T) {
 		t.Fatal("expected combo break invisible at >= 240ms")
 	}
 }
+
+func TestManiaBarLinesAndZeroLengthTimingSegments(t *testing.T) {
+	bMap := beatmap.NewBeatMap()
+	bMap.Mode = 3
+	bMap.Diff = difficulty.NewDifficulty(5, 4, 8, 8)
+	// 0..2000: 500ms (4/4 -> 2000ms measure)
+	// 2000: zero-length overridden red line (1000ms) followed immediately by effective red line (250ms, 4/4 -> 1000ms measure)
+	// 3000..3500: negative BPM (-500ms) SV section
+	// 3500..4500: normal 500ms
+	// 100000: post-object red line far past last note (4500ms)
+	bMap.ParsePoint("0,500,4,1,0,100,1,0")
+	bMap.ParsePoint("2000,1000,4,1,0,100,1,0")
+	bMap.ParsePoint("2000,250,4,1,0,100,1,0")
+	bMap.ParsePoint("3000,-500,4,1,0,100,1,0")
+	bMap.ParsePoint("3500,500,4,1,0,100,1,0")
+	bMap.ParsePoint("100000,500,4,1,0,100,1,0")
+	bMap.FinalizePoints()
+
+	bMap.HitObjects = append(bMap.HitObjects,
+		objects.CreateObject([]string{"64", "192", "500", "1", "0", "0:0:0:0:"}),
+		objects.CreateObject([]string{"64", "192", "4500", "1", "0", "0:0:0:0:"}),
+	)
+
+	notes, _, segs := ConvertBeatmap(bMap, difficulty.None)
+	for i := 1; i < len(segs); i++ {
+		if !(segs[i].Time > segs[i-1].Time) {
+			t.Fatalf("scroll segments not strictly increasing at %d: %v <= %v", i, segs[i].Time, segs[i-1].Time)
+		}
+	}
+	// Effective BPM at [2000..3000] is 250ms (2.0x relative to refBase 500ms) -> delta 2000.
+	if got := ScrollPosAt(segs, 3000) - ScrollPosAt(segs, 2000); math.Abs(got-2000.0) > 1e-6 {
+		t.Fatalf("expected scroll delta [2000..3000] = 2000 after zero-length segment, got %v", got)
+	}
+
+	bars := BuildBarLines(bMap, notes)
+	for _, bt := range bars {
+		if bt > 4500.0 {
+			t.Fatalf("barline %v generated past last object 4500 (post-object timing point leaked)", bt)
+		}
+	}
+	// Expected barlines: 0 (from 0..2000), 2000 (from effective 2000..3000), 3500 (from 3500..4500).
+	want := []float64{0, 2000, 3500}
+	if len(bars) != len(want) {
+		t.Fatalf("expected barlines %v, got %v", want, bars)
+	}
+	for i := range want {
+		if math.Abs(bars[i]-want[i]) > 1e-6 {
+			t.Fatalf("barline[%d] = %v, want %v", i, bars[i], want[i])
+		}
+	}
+}
+
+func TestManiaLNBodyStyleClippingDownAndUpscroll(t *testing.T) {
+	type slice struct{ y, h, v0, v1 float64 }
+	collect := func(topY, bodyH, unitH, screenH float64, style int, upscroll bool) []slice {
+		var out []slice
+		emitLNBodySlices(topY, bodyH, unitH, screenH, style, upscroll, func(y, h, v0, v1 float64) {
+			out = append(out, slice{y, h, v0, v1})
+		})
+		return out
+	}
+
+	// Style 0 (Stretch): clipped to [0, 1000] when topY=-500, bodyH=1000 (visible [0, 500] = bottom half).
+	sDown := collect(-500, 1000, 50, 1000, 0, false)
+	if len(sDown) != 1 || sDown[0].y != 0 || sDown[0].h != 500 || math.Abs(sDown[0].v0-0.5) > 1e-6 || math.Abs(sDown[0].v1-1.0) > 1e-6 {
+		t.Fatalf("downscroll stretch clip mismatch: %+v", sDown)
+	}
+	sUp := collect(-500, 1000, 50, 1000, 0, true)
+	if len(sUp) != 1 || sUp[0].y != 0 || sUp[0].h != 500 || math.Abs(sUp[0].v0-0.0) > 1e-6 || math.Abs(sUp[0].v1-0.5) > 1e-6 {
+		t.Fatalf("upscroll stretch clip mismatch: %+v", sUp)
+	}
+	// Completely off-screen produces zero slices.
+	if got := collect(-200, 100, 50, 1000, 0, false); len(got) != 0 {
+		t.Fatalf("expected 0 slices when off-screen, got %+v", got)
+	}
+
+	// Styles 2 (RepeatTop), 3 (RepeatBottom), 4 (RepeatTopAndBottom) across both scroll directions:
+	// total rendered height on-screen [100, 350] (bodyH=250, unitH=100) must equal 250 with valid [0,1] UVs.
+	for _, upscroll := range []bool{false, true} {
+		for _, style := range []int{2, 3, 4} {
+			sl := collect(100, 250, 100, 1000, style, upscroll)
+			if len(sl) == 0 {
+				t.Fatalf("style=%d upscroll=%v produced 0 slices", style, upscroll)
+			}
+			totalH := 0.0
+			for _, s := range sl {
+				if s.h <= 0 || s.v0 < -1e-6 || s.v1 > 1+1e-6 || s.v0 >= s.v1 {
+					t.Fatalf("style=%d upscroll=%v invalid slice: %+v", style, upscroll, s)
+				}
+				totalH += s.h
+			}
+			if math.Abs(totalH-250.0) > 1e-4 {
+				t.Fatalf("style=%d upscroll=%v totalH=%v, want 250", style, upscroll, totalH)
+			}
+		}
+	}
+
+	// Degenerate tiny unitH (< 0.5) falls back to single clipped stretch slice instead of spinning.
+	if got := collect(0, 10000, 0.001, 1000, 2, false); len(got) != 1 || got[0].h != 1000 {
+		t.Fatalf("expected single fallback slice for tiny unitH, got %+v", got)
+	}
+}

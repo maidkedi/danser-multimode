@@ -116,11 +116,17 @@ func convertStandardToMania(bMap *beatmap.BeatMap, keyCount int) []*ManiaNote {
 	if bMap == nil || len(bMap.HitObjects) == 0 {
 		return nil
 	}
+	if keyCount < 1 {
+		keyCount = 4
+	}
 
-	hp := bMap.Diff.GetHP()
-	cs := bMap.Diff.GetCS()
-	od := bMap.Diff.GetOD()
-	ar := bMap.Diff.GetAR()
+	hp, cs, od, ar := 5.0, 5.0, 5.0, 5.0
+	if bMap.Diff != nil {
+		hp = bMap.Diff.GetHP()
+		cs = bMap.Diff.GetCS()
+		od = bMap.Diff.GetOD()
+		ar = bMap.Diff.GetAR()
+	}
 
 	seed := int(math.Round(hp+cs))*20 + int(od*41.2) + int(math.Round(ar))
 	rng := newFastRandom(seed)
@@ -217,9 +223,12 @@ func convertStandardToMania(bMap *beatmap.BeatMap, keyCount int) []*ManiaNote {
 		time float64
 		obj  objects.IHitObject
 	}
-	timed := make([]timedObj, len(bMap.HitObjects))
-	for i, o := range bMap.HitObjects {
-		timed[i] = timedObj{time: o.GetStartTime(), obj: o}
+	timed := make([]timedObj, 0, len(bMap.HitObjects))
+	for _, o := range bMap.HitObjects {
+		if o == nil {
+			continue
+		}
+		timed = append(timed, timedObj{time: o.GetStartTime(), obj: o})
 	}
 	sort.SliceStable(timed, func(i, j int) bool {
 		return timed[i].time < timed[j].time
@@ -308,18 +317,18 @@ func convertStandardToMania(bMap *beatmap.BeatMap, keyCount int) []*ManiaNote {
 
 				cols := make([]int, 0, numNotes)
 				cols = append(cols, firstCol)
-				for len(cols) < numNotes {
-					nextC := cols[len(cols)-1] + keyCount/numNotes
-					if nextC >= keyCount {
-						nextC -= keyCount
-					}
-					for _, c := range cols {
-						if c == nextC {
-							nextC++
-							if nextC >= keyCount {
-								nextC = 0
-							}
+				hasCol := func(c int) bool {
+					for _, existing := range cols {
+						if existing == c {
+							return true
 						}
+					}
+					return false
+				}
+				for len(cols) < numNotes {
+					nextC := (cols[len(cols)-1] + keyCount/numNotes) % keyCount
+					for tries := 0; tries < keyCount && hasCol(nextC); tries++ {
+						nextC = (nextC + 1) % keyCount
 					}
 					cols = append(cols, nextC)
 				}
@@ -359,12 +368,18 @@ func convertStandardToMania(bMap *beatmap.BeatMap, keyCount int) []*ManiaNote {
 			prevTime = startTime
 
 		case *objects.Slider:
-			startX := float64(obj.GetStartPosition().X)
-			endX := float64(obj.GetEndPosition().X)
+			startX := math.Max(0, math.Min(512, float64(obj.GetStartPosition().X)))
+			endX := math.Max(0, math.Min(512, float64(obj.GetEndPosition().X)))
 			baseCol := clampColumn(startX, keyCount)
+			if endTime < startTime {
+				endTime = startTime
+			}
 			totalDur := endTime - startTime
 
 			spans := int(math.Abs(endX-startX)/512.0*float64(keyCount)) + 1
+			if spans > keyCount {
+				spans = keyCount
+			}
 			spanDur := totalDur / float64(spans)
 
 			if spans > 1 && spanDur > 0 && spanDur <= beatLen*0.75 {
@@ -424,7 +439,7 @@ func convertStandardToMania(bMap *beatmap.BeatMap, keyCount int) []*ManiaNote {
 			prevTime = startTime
 
 		case *objects.Spinner:
-			// Spinner -> HoldNote on a special/seeded free column.
+			// Spinner -> HoldNote on a special/seeded free column (or tap if zero-length).
 			col := keyCount / 2
 			if rng.nextDouble() < 0.5 {
 				candidate := findFreeColumn(startTime)
@@ -433,11 +448,15 @@ func convertStandardToMania(bMap *beatmap.BeatMap, keyCount int) []*ManiaNote {
 				}
 			}
 
+			isHold := endTime > startTime
+			if !isHold {
+				endTime = startTime
+			}
 			mn := &ManiaNote{
 				StartTime: startTime,
 				EndTime:   endTime,
 				Column:    col,
-				IsHold:    true,
+				IsHold:    isHold,
 				HitSound:  obj.HitSound,
 			}
 			colBusyEnd[col] = endTime + 1

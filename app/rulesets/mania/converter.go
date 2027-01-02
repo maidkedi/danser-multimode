@@ -326,7 +326,7 @@ func MostCommonBeatLength(bMap *beatmap.BeatMap, notes []*ManiaNote) float64 {
 
 	for i, pt := range origPts {
 		bl := pt.GetBaseBeatLength()
-		if bl <= 0 {
+		if bl <= 0 || math.IsNaN(bl) || math.IsInf(bl, 0) {
 			continue
 		}
 		if firstPositive <= 0 {
@@ -408,7 +408,7 @@ func BuildBarLines(bMap *beatmap.BeatMap, notes []*ManiaNote) []float64 {
 	var barLines []float64
 	for i, pt := range origPts {
 		baseLen := pt.GetBaseBeatLength()
-		if baseLen <= 0 {
+		if baseLen <= 0 || math.IsNaN(baseLen) || math.IsInf(baseLen, 0) {
 			continue
 		}
 		sig := pt.Signature
@@ -416,12 +416,15 @@ func BuildBarLines(bMap *beatmap.BeatMap, notes []*ManiaNote) []float64 {
 			sig = 4
 		}
 		measureLen := baseLen * float64(sig)
-		if measureLen < 1.0 {
+		if measureLen < 1.0 || math.IsNaN(measureLen) || math.IsInf(measureLen, 0) {
 			continue
 		}
 		sectionEnd := lastEnd
 		if i+1 < len(origPts) {
 			sectionEnd = origPts[i+1].Time - 1.0
+		}
+		if sectionEnd > lastEnd {
+			sectionEnd = lastEnd
 		}
 		barIdx := 0
 		for t := pt.Time; t <= sectionEnd && barIdx < 16384; t += measureLen {

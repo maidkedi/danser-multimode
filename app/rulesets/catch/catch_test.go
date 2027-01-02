@@ -2,6 +2,7 @@ package catch
 
 import (
 	"fmt"
+	"math"
 	"testing"
 
 	"github.com/wieku/danser-go/app/beatmap"
@@ -689,5 +690,69 @@ func TestCatchMovementTiltHyperGlowAndBananaSparks(t *testing.T) {
 	}
 	if !sawBananaSpark {
 		t.Fatal("expected banana shower to emit golden sparkles")
+	}
+}
+
+func TestCatchConverterDegenerateEdgeCases(t *testing.T) {
+	if objs := ConvertBeatmap(nil, difficulty.None); objs != nil {
+		t.Fatalf("ConvertBeatmap(nil) = %v, want nil", objs)
+	}
+
+	b := beatmap.NewBeatMap()
+	b.Mode = 0 // standard -> catch convert
+	b.Diff = difficulty.NewDifficulty(4, 5, 4, 8)
+	b.Timings.TickRate = 0 // degenerate tick rate
+
+	// Zero-length slider -> single ObjFruit, no panic.
+	sZero := &objects.Slider{
+		HitObject:   &objects.HitObject{StartTime: 500, EndTime: 500, StartPosRaw: vector.NewVec2f(200, 192)},
+		RepeatCount: 1,
+	}
+	sZero.PositionDelegate = func(tm float64) vector.Vector2f { return vector.NewVec2f(200, 192) }
+
+	// Slider with NaN position delegate -> sanitized finite X in [0, 512].
+	sNaN := &objects.Slider{
+		HitObject:   &objects.HitObject{StartTime: 1000, EndTime: 1400, StartPosRaw: vector.NewVec2f(150, 192)},
+		RepeatCount: 1,
+	}
+	sNaN.PositionDelegate = func(tm float64) vector.Vector2f { return vector.NewVec2f(float32(math.NaN()), 192) }
+
+	// Zero-length / inverted spinners -> 0 bananas, no infinite loop.
+	spZero := &objects.Spinner{HitObject: &objects.HitObject{StartTime: 2000, EndTime: 2000}}
+	spNeg := &objects.Spinner{HitObject: &objects.HitObject{StartTime: 2500, EndTime: 2400}}
+
+	b.HitObjects = append(b.HitObjects, sZero, sNaN, spZero, spNeg)
+
+	objs := ConvertBeatmap(b, difficulty.HardRock)
+	if len(objs) < 2 {
+		t.Fatalf("expected converted objects from valid sliders, got %d", len(objs))
+	}
+	for i, o := range objs {
+		if math.IsNaN(o.X) || math.IsInf(o.X, 0) || o.X < 0 || o.X > playfieldWidth {
+			t.Fatalf("obj %d has invalid X=%v", i, o.X)
+		}
+		if o.Type == ObjBanana {
+			t.Fatalf("degenerate zero/negative spinner should emit 0 bananas, got banana at idx %d", i)
+		}
+	}
+}
+
+func TestCatchFruitOverlayNameZeroAlloc(t *testing.T) {
+	names := []string{
+		"fruit-apple", "fruit-grapes", "fruit-orange", "fruit-pear",
+		"fruit-drop", "fruit-bananas", "fruit-ryuuta",
+	}
+	for _, n := range names {
+		if got, want := fruitOverlayName(n), n+"-overlay"; got != want {
+			t.Fatalf("fruitOverlayName(%q) = %q, want %q", n, got, want)
+		}
+	}
+	allocs := testing.AllocsPerRun(100, func() {
+		for _, n := range names {
+			_ = fruitOverlayName(n)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("fruitOverlayName allocated %v times per run, want 0", allocs)
 	}
 }

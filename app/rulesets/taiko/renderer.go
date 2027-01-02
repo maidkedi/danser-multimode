@@ -373,7 +373,11 @@ func drawCombo(b *batch.QuadBatch, drumX, trackY, trackH, time, alpha float64, p
 		f = skin.GetFont("combo")
 	}
 
-	text := strconv.FormatInt(p.combo, 10)
+	if p.combo != p.cachedCombo {
+		p.cachedCombo = p.combo
+		p.cachedComboStr = strconv.FormatInt(p.combo, 10)
+	}
+	text := p.cachedComboStr
 	size := trackH * 0.26
 	clockRate := multimode.ClockRate(p.mods)
 	if age := (time - p.lastHitTime) / clockRate; age >= 0 && age < 90.0 {
@@ -577,9 +581,9 @@ func drawReceptor(b *batch.QuadBatch, receptorX, trackY, radius float64, p *Taik
 		b.SetAdditive(false)
 	}
 
-	lastDon := maxTime(p.leftDonTime, p.rightDonTime)
-	lastKat := maxTime(p.leftKatTime, p.rightKatTime)
-	lastHit := maxTime(lastDon, lastKat)
+	lastDon := math.Max(p.leftDonTime, p.rightDonTime)
+	lastKat := math.Max(p.leftKatTime, p.rightKatTime)
+	lastHit := math.Max(lastDon, lastKat)
 	age := (time - lastHit) / clockRate
 
 	bigDoubleAge := (time - p.bigDoubleHitTime) / clockRate
@@ -683,16 +687,6 @@ func drawReceptor(b *batch.QuadBatch, receptorX, trackY, radius float64, p *Taik
 	}
 }
 
-func maxTime(times ...float64) float64 {
-	best := times[0]
-	for _, t := range times[1:] {
-		if t > best {
-			best = t
-		}
-	}
-	return best
-}
-
 // drawBarlines renders barlines right-to-left using each barline's constant
 // osu!stable Taiko scroll velocity (from its own timestamp).
 func drawBarlines(b *batch.QuadBatch, p *TaikoPlayer, time, scrollScale, barSplit, trackY, trackH, width, receptorX, alpha float64) {
@@ -716,7 +710,11 @@ func drawBarlines(b *batch.QuadBatch, p *TaikoPlayer, time, scrollScale, barSpli
 			th = 3
 		}
 		if hasBarTex {
-			multimode.DrawSkinTextureRect(b, "taiko-barline", x-th*0.5, top, th, barH, shade(colWhite, alpha*map[bool]float64{false: 0.45, true: 0.8}[bl.Major]))
+			barAlpha := 0.45
+			if bl.Major {
+				barAlpha = 0.8
+			}
+			multimode.DrawSkinTextureRect(b, "taiko-barline", x-th*0.5, top, th, barH, shade(colWhite, alpha*barAlpha))
 			continue
 		}
 		multimode.DrawLine(b, x, top, x, bot, th, col)

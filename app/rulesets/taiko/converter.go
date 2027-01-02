@@ -113,9 +113,15 @@ func effectiveOD(bMap *beatmap.BeatMap, mods difficulty.Modifier) float64 {
 // streams, per the stable converter. Barlines are generated along the
 // uninherited timing points.
 func ConvertBeatmap(bMap *beatmap.BeatMap, mods difficulty.Modifier) ([]*TaikoNote, []Barline) {
+	if bMap == nil {
+		return nil, nil
+	}
 	od := effectiveOD(bMap, mods)
 	native := bMap.Mode == 1
-	tickRate := bMap.Timings.TickRate
+	tickRate := 1.0
+	if bMap.Timings != nil && bMap.Timings.TickRate > 0 && !math.IsNaN(bMap.Timings.TickRate) && !math.IsInf(bMap.Timings.TickRate, 0) {
+		tickRate = bMap.Timings.TickRate
+	}
 
 	var notes []*TaikoNote
 
@@ -146,9 +152,9 @@ func ConvertBeatmap(bMap *beatmap.BeatMap, mods difficulty.Modifier) ([]*TaikoNo
 				}
 			}
 
-			sm := bMap.Timings.SliderMult
-			if sm <= 0 {
-				sm = 1
+			sm := 1.0
+			if bMap.Timings != nil && bMap.Timings.SliderMult > 0 && !math.IsNaN(bMap.Timings.SliderMult) && !math.IsInf(bMap.Timings.SliderMult, 0) {
+				sm = bMap.Timings.SliderMult
 			}
 
 			// In danser-go, Slider.RepeatCount is the osu! slide (span) count (>= 1).
@@ -157,10 +163,12 @@ func ConvertBeatmap(bMap *beatmap.BeatMap, mods difficulty.Modifier) ([]*TaikoNo
 				spans = 1
 			}
 			duration := o.GetEndTime() - o.GetStartTime()
-			if duration <= 0 {
-				duration = float64(o.GetLength()) * spans / (100 * sm) * effBeatLen
+			if math.IsNaN(duration) || math.IsInf(duration, 0) || duration <= 0 {
+				if l := float64(o.GetLength()); l > 0 && !math.IsNaN(l) && !math.IsInf(l, 0) {
+					duration = l * spans / (100 * sm) * effBeatLen
+				}
 			}
-			if duration < 0 {
+			if math.IsNaN(duration) || math.IsInf(duration, 0) || duration < 0 {
 				duration = 0
 			}
 
@@ -175,15 +183,15 @@ func ConvertBeatmap(bMap *beatmap.BeatMap, mods difficulty.Modifier) ([]*TaikoNo
 				tickRate = 1
 			}
 			spacing := baseBeatLen / tickRate
-			if spacing <= 0 || math.IsInf(spacing, 0) || math.IsNaN(spacing) {
-				spacing = baseBeatLen
+			if spacing < 1.0 || math.IsInf(spacing, 0) || math.IsNaN(spacing) {
+				spacing = math.Max(1.0, baseBeatLen)
 			}
 
 			if duration < 2*baseBeatLen {
 				edgeSamples := o.GetEdgeSamples()
 				endLimit := o.StartTime + duration + spacing/8
 				idx := 0
-				for t := o.StartTime; t <= endLimit; t += spacing {
+				for t := o.StartTime; t <= endLimit && idx < 1024; t += spacing {
 					hs := o.HitSound
 					if len(edgeSamples) > 0 {
 						eIdx := idx
@@ -208,6 +216,9 @@ func ConvertBeatmap(bMap *beatmap.BeatMap, mods difficulty.Modifier) ([]*TaikoNo
 
 		case *objects.Spinner:
 			duration := o.EndTime - o.StartTime
+			if math.IsNaN(duration) || math.IsInf(duration, 0) || duration < 0 {
+				duration = 0
+			}
 			hitsPerSec := difficultyRange(od, 3, 5, 7.5) * swellHitMultiplier
 			required := int(math.Trunc(duration / 1000 * hitsPerSec))
 			if required < 1 {
@@ -217,7 +228,7 @@ func ConvertBeatmap(bMap *beatmap.BeatMap, mods difficulty.Modifier) ([]*TaikoNo
 			notes = append(notes, &TaikoNote{
 				Type:         NoteSwell,
 				StartTime:    o.StartTime,
-				EndTime:      o.EndTime,
+				EndTime:      math.Max(o.StartTime, o.EndTime),
 				ScrollSpeed:  scrollSpeedAt(bMap, o.StartTime),
 				RequiredHits: required,
 			})
@@ -233,8 +244,11 @@ func ConvertBeatmap(bMap *beatmap.BeatMap, mods difficulty.Modifier) ([]*TaikoNo
 		n.EndScroll = scrollPosAt(timeline, n.EndTime)
 	}
 
-	origPts := bMap.Timings.OriginalPoints()
 	var barlines []Barline
+	if bMap.Timings == nil {
+		return notes, barlines
+	}
+	origPts := bMap.Timings.OriginalPoints()
 	lastEnd := 0.0
 	for _, n := range notes {
 		if n.EndTime > lastEnd {
@@ -243,12 +257,14 @@ func ConvertBeatmap(bMap *beatmap.BeatMap, mods difficulty.Modifier) ([]*TaikoNo
 	}
 	for i, p := range origPts {
 		baseLen := p.GetBaseBeatLength()
-		if baseLen <= 0 {
+		if math.IsNaN(baseLen) || math.IsInf(baseLen, 0) || baseLen < 1.0 {
 			continue
 		}
 		sig := p.Signature
 		if sig <= 0 {
 			sig = 4
+		} else if sig > 64 {
+			sig = 64
 		}
 		measureLen := baseLen * float64(sig)
 		sectionEnd := lastEnd + measureLen
@@ -281,16 +297,22 @@ func katType(kat bool) TaikoNoteType {
 }
 
 func makeDrumroll(bMap *beatmap.BeatMap, o *objects.Slider, beatLength, tickRate, duration float64) *TaikoNote {
-	if tickRate <= 0 {
+	if math.IsNaN(duration) || math.IsInf(duration, 0) || duration < 0 {
+		duration = 0
+	}
+	if tickRate <= 0 || math.IsNaN(tickRate) || math.IsInf(tickRate, 0) {
 		tickRate = 4
+	}
+	if beatLength <= 0 || math.IsNaN(beatLength) || math.IsInf(beatLength, 0) {
+		beatLength = 500.0
 	}
 
 	interval := beatLength / tickRate
 
 	var ticks []float64
-	if interval > 0 {
+	if interval >= 1.0 && !math.IsNaN(interval) && !math.IsInf(interval, 0) {
 		endTime := o.StartTime + duration
-		for t := o.StartTime; t < endTime+interval/2; t += interval {
+		for t := o.StartTime; t < endTime+interval/2 && len(ticks) < 4096; t += interval {
 			ticks = append(ticks, t)
 		}
 	}
@@ -307,7 +329,15 @@ func makeDrumroll(bMap *beatmap.BeatMap, o *objects.Slider, beatLength, tickRate
 }
 
 func scrollSpeedFromBeatLen(sm, effBeatLen float64) float64 {
-	if effBeatLen <= 0 {
+	if math.IsNaN(sm) || math.IsInf(sm, 0) || sm <= 0 {
+		sm = 1.4
+	}
+	if sm < 0.05 {
+		sm = 0.05
+	} else if sm > 50.0 {
+		sm = 50.0
+	}
+	if math.IsNaN(effBeatLen) || math.IsInf(effBeatLen, 0) || effBeatLen <= 0 {
 		effBeatLen = 500.0
 	}
 	if effBeatLen < 30.0 {
@@ -330,7 +360,7 @@ func scrollSpeedAt(bMap *beatmap.BeatMap, time float64) float64 {
 	effBeatLen := 500.0
 	if bMap != nil && bMap.Timings != nil && bMap.Timings.HasPoints() {
 		point := bMap.Timings.GetPointAt(time)
-		if bl := point.GetBeatLength(); bl > 0 {
+		if bl := point.GetBeatLength(); bl > 0 && !math.IsNaN(bl) && !math.IsInf(bl, 0) {
 			effBeatLen = bl
 		}
 	}
@@ -352,7 +382,13 @@ func buildScrollTimeline(bMap *beatmap.BeatMap) []scrollSegment {
 	pts := bMap.Timings.Points()
 	segs := make([]scrollSegment, 0, len(pts))
 	for _, pt := range pts {
+		if math.IsNaN(pt.Time) || math.IsInf(pt.Time, 0) {
+			continue
+		}
 		spd := scrollSpeedFromBeatLen(sm, pt.GetBeatLength())
+		if len(segs) > 0 && pt.Time < segs[len(segs)-1].time {
+			continue
+		}
 		if len(segs) > 0 && segs[len(segs)-1].time == pt.Time {
 			// Multiple timing points at the exact same timestamp: last one wins.
 			segs[len(segs)-1].speed = spd

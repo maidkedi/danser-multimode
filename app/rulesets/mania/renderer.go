@@ -1255,12 +1255,28 @@ func resolveTailFramesCol(col, keyCount, splitLeft, specialStyle int, tailTex, h
 	return resolvedTail{}
 }
 
-func drawLNBody(b *batch.QuadBatch, holdRg *texture.TextureRegion, x, topY, cw, bodyH, height float64, bodyStyle int, upscroll bool, tint color2.Color) {
-	if holdRg == nil || bodyH <= 0 || cw <= 0 || holdRg.Width <= 0 || holdRg.Height <= 0 {
+// emitLNBodySlices yields visible vertical sub-quads (y, h, v0, v1) for an LN
+// body across NoteBodyStyle 0 (Stretch), 2 (RepeatTop), 3 (RepeatBottom), and
+// 4 (RepeatTopAndBottom), clipped cleanly to [0, screenH] for both downscroll
+// and upscroll with zero allocations.
+func emitLNBodySlices(topY, bodyH, unitH, screenH float64, bodyStyle int, upscroll bool, emit func(y, h, v0, v1 float64)) {
+	if bodyH <= 0 || screenH <= 0 {
 		return
 	}
-	if bodyStyle == 0 {
-		multimode.DrawSkinTextureSubRect(b, holdRg, x, topY, cw, bodyH, 0, 0, 1, 1, upscroll, tint)
+	if bodyStyle == 0 || unitH < 0.5 {
+		botY := topY + bodyH
+		visTop := math.Max(topY, 0)
+		visBot := math.Min(botY, screenH)
+		if visBot <= visTop {
+			return
+		}
+		f0 := (visTop - topY) / bodyH
+		f1 := (visBot - topY) / bodyH
+		if upscroll {
+			emit(visTop, visBot-visTop, 1.0-f1, 1.0-f0)
+		} else {
+			emit(visTop, visBot-visTop, f0, f1)
+		}
 		return
 	}
 	if bodyStyle == 4 {
@@ -1270,13 +1286,8 @@ func drawLNBody(b *batch.QuadBatch, holdRg *texture.TextureRegion, x, topY, cw, 
 		if upscroll {
 			topStyle, botStyle = 3, 2
 		}
-		drawLNBody(b, holdRg, x, topY, cw, halfH, height, topStyle, upscroll, tint)
-		drawLNBody(b, holdRg, x, topY+halfH, cw, bodyH-halfH, height, botStyle, upscroll, tint)
-		return
-	}
-
-	unitH := cw * (float64(holdRg.Height) / float64(holdRg.Width))
-	if unitH <= 0 {
+		emitLNBodySlices(topY, halfH, unitH, screenH, topStyle, upscroll, emit)
+		emitLNBodySlices(topY+halfH, bodyH-halfH, unitH, screenH, botStyle, upscroll, emit)
 		return
 	}
 
@@ -1286,7 +1297,6 @@ func drawLNBody(b *batch.QuadBatch, holdRg *texture.TextureRegion, x, topY, cw, 
 	// RepeatTop anchors the top of the sprite (v=0) at the tail edge (topY downscroll, botY upscroll).
 	// RepeatBottom anchors the bottom of the sprite (v=1) at the head edge (botY downscroll, topY upscroll).
 	anchorAtBot := (repeatBottom && !upscroll) || (!repeatBottom && upscroll)
-	vStart := 0.0
 	useVStart := repeatBottom
 
 	if !anchorAtBot {
@@ -1295,40 +1305,48 @@ func drawLNBody(b *batch.QuadBatch, holdRg *texture.TextureRegion, x, topY, cw, 
 			skip := math.Floor((-curY) / unitH)
 			curY += skip * unitH
 		}
-		for curY < botY-0.01 && curY <= height {
+		for curY < botY-0.01 && curY <= screenH {
 			segH := math.Min(unitH, botY-curY)
-			if curY+segH >= 0 && curY <= height {
+			if curY+segH >= 0 && curY <= screenH {
 				frac := segH / unitH
 				if useVStart {
-					vStart = 1.0 - frac
-					multimode.DrawSkinTextureSubRect(b, holdRg, x, curY, cw, segH, 0, vStart, 1, 1, upscroll, tint)
+					emit(curY, segH, 1.0-frac, 1.0)
 				} else {
-					multimode.DrawSkinTextureSubRect(b, holdRg, x, curY, cw, segH, 0, 0, 1, frac, upscroll, tint)
+					emit(curY, segH, 0, frac)
 				}
 			}
 			curY += segH
 		}
 	} else {
 		segEnd := botY
-		if segEnd > height+unitH {
-			skip := math.Floor((segEnd - height) / unitH)
+		if segEnd > screenH+unitH {
+			skip := math.Floor((segEnd - screenH) / unitH)
 			segEnd -= skip * unitH
 		}
 		for segEnd > topY+0.01 && segEnd >= 0 {
 			segH := math.Min(unitH, segEnd-topY)
 			curY := segEnd - segH
-			if curY+segH >= 0 && curY <= height {
+			if curY+segH >= 0 && curY <= screenH {
 				frac := segH / unitH
 				if useVStart {
-					vStart = 1.0 - frac
-					multimode.DrawSkinTextureSubRect(b, holdRg, x, curY, cw, segH, 0, vStart, 1, 1, upscroll, tint)
+					emit(curY, segH, 1.0-frac, 1.0)
 				} else {
-					multimode.DrawSkinTextureSubRect(b, holdRg, x, curY, cw, segH, 0, 0, 1, frac, upscroll, tint)
+					emit(curY, segH, 0, frac)
 				}
 			}
 			segEnd -= segH
 		}
 	}
+}
+
+func drawLNBody(b *batch.QuadBatch, holdRg *texture.TextureRegion, x, topY, cw, bodyH, height float64, bodyStyle int, upscroll bool, tint color2.Color) {
+	if holdRg == nil || bodyH <= 0 || cw <= 0 || holdRg.Width <= 0 || holdRg.Height <= 0 {
+		return
+	}
+	unitH := cw * (float64(holdRg.Height) / float64(holdRg.Width))
+	emitLNBodySlices(topY, bodyH, unitH, height, bodyStyle, upscroll, func(y, h, v0, v1 float64) {
+		multimode.DrawSkinTextureSubRect(b, holdRg, x, y, cw, h, 0, v0, 1, v1, upscroll, tint)
+	})
 }
 
 // maniaFrameCacheKey identifies the skin-frame-resolution inputs so the

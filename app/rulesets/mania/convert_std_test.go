@@ -175,3 +175,46 @@ func TestStdConvertLowKeyCountNoDuplicates(t *testing.T) {
 		}
 	}
 }
+
+func TestStdConvertDegenerateEdgeCases(t *testing.T) {
+	// 1. Nil Diff must not panic.
+	bmNilDiff := beatmap.NewBeatMap()
+	bmNilDiff.Mode = 0
+	bmNilDiff.Diff = nil
+	bmNilDiff.HitObjects = []objects.IHitObject{
+		objects.CreateObject([]string{"256", "192", "500", "1", "0", "0:0:0:0:"}),
+	}
+	notes, kc, _ := ConvertBeatmap(bmNilDiff, difficulty.None)
+	if kc != 4 || len(notes) != 1 {
+		t.Fatalf("nil Diff convert: kc=%d len=%d, want 4, 1", kc, len(notes))
+	}
+
+	// 2. Zero-length spinner becomes a tap note (not a zero-length hold) and 4K 3-note Finish chord
+	// starting at right-edge col 3 never duplicates a column when wrapping around col 0.
+	bm := beatmap.NewBeatMap()
+	bm.Mode = 0
+	bm.Diff = difficulty.NewDifficulty(8, 4, 8, 8)
+	bm.HitObjects = []objects.IHitObject{
+		objects.CreateObject([]string{"480", "192", "500", "1", "4", "0:0:0:0:"}),  // col 3, Finish -> 3-note chord
+		objects.CreateObject([]string{"256", "192", "1000", "8", "0", "1000"}),     // zero-length spinner
+	}
+	got, kc, _ := ConvertBeatmap(bm, difficulty.Key4)
+	if kc != 4 {
+		t.Fatalf("expected 4K, got %d", kc)
+	}
+	seen500 := make(map[int]bool)
+	for _, n := range got {
+		if n.StartTime == 500 {
+			if seen500[n.Column] {
+				t.Fatalf("duplicate column %d in 4K Finish chord at t=500", n.Column)
+			}
+			seen500[n.Column] = true
+		}
+		if n.StartTime == 1000 && n.IsHold {
+			t.Fatalf("zero-length spinner at t=1000 must convert to tap note, got IsHold=true")
+		}
+	}
+	if len(seen500) != 3 {
+		t.Fatalf("expected 3 distinct columns for 4K Finish chord, got %d (%v)", len(seen500), seen500)
+	}
+}
