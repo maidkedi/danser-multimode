@@ -616,28 +616,7 @@ func (p *ManiaPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 		}
 	}
 
-	// 4. StageHint & JudgementLine (drawn independently)
-	if rg := skin.GetTexture(stageHintTex); rg != nil && !isPlaceholderTex(rg) {
-		hintH := float64(rg.Height) * s768
-		for i := range spanX {
-			multimode.DrawSkinTextureFlipped(b, rg, spanX[i], hitPos-hintH/2, spanW[i], hintH, false, upscroll, color2.NewRGBA(1, 1, 1, float32(alpha)))
-		}
-	}
-	if judgeLineOn {
-		jCol := color2.NewRGBA(1, 1, 1, 1)
-		if ini != nil {
-			jCol = ini.ColourJudgementLine
-		}
-		jCol.A *= float32(0.9 * alpha)
-		if jCol.A > 0.001 {
-			jH := math.Max(1.0, s768)
-			for i := range spanX {
-				multimode.DrawRect(b, spanX[i], hitPos-jH/2, spanW[i], jH, jCol)
-			}
-		}
-	}
-
-	// 5. Barlines
+	// 4. Barlines
 	barlineH := 1.2
 	barlineCol := color2.NewRGBA(1, 1, 1, 1)
 	if ini != nil {
@@ -663,6 +642,30 @@ func (p *ManiaPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 			}
 			for i := range spanX {
 				multimode.DrawRect(b, spanX[i], by-bh/2, spanW[i], bh, barlineCol)
+			}
+		}
+	}
+
+	// 5. StageHint & JudgementLine
+	// osu!stable draw order: barlines scroll BEHIND the stage hint and the
+	// judgement line, while StageLight sits behind keys/notes — so hint and
+	// judgement line are drawn here (after Barlines, before StageLight).
+	if rg := skin.GetTexture(stageHintTex); rg != nil && !isPlaceholderTex(rg) {
+		hintH := float64(rg.Height) * s768
+		for i := range spanX {
+			multimode.DrawSkinTextureFlipped(b, rg, spanX[i], hitPos-hintH/2, spanW[i], hintH, false, upscroll, color2.NewRGBA(1, 1, 1, float32(alpha)))
+		}
+	}
+	if judgeLineOn {
+		jCol := color2.NewRGBA(1, 1, 1, 1)
+		if ini != nil {
+			jCol = ini.ColourJudgementLine
+		}
+		jCol.A *= float32(0.9 * alpha)
+		if jCol.A > 0.001 {
+			jH := math.Max(1.0, s768)
+			for i := range spanX {
+				multimode.DrawRect(b, spanX[i], hitPos-jH/2, spanW[i], jH, jCol)
 			}
 		}
 	}
