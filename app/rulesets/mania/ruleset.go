@@ -9,6 +9,7 @@ import (
 	"github.com/wieku/danser-go/app/beatmap"
 	"github.com/wieku/danser-go/app/beatmap/difficulty"
 	"github.com/wieku/danser-go/app/rulesets/multimode"
+	"github.com/wieku/danser-go/framework/graphics/texture"
 	color2 "github.com/wieku/danser-go/framework/math/color"
 	rplpa "github.com/wieku/rplpa"
 )
@@ -98,6 +99,23 @@ type ManiaPlayer struct {
 	comboBroken      bool
 	scoreTime        time.Time
 	liveAudio        bool
+
+	// Scratch buffers reused across frames to avoid per-frame allocations in Draw.
+	// All are written before being read within a single Draw call, never read across frames.
+	colWScratch       []float64
+	colSpacingScratch []float64
+	colXScratch       []float64
+	holdingColsScratch []bool
+	holdingStartScratch []float64
+	spanXScratch      []float64
+	spanWScratch      []float64
+	// Skin-frame resolution caches for note drawing, reused across frames
+	// when the skin configuration (splitLeft/specialStyle/texture names) is unchanged.
+	frameCacheKey    maniaFrameCacheKey
+	noteFrameCache   [][]*texture.TextureRegion
+	headFrameCache   [][]*texture.TextureRegion
+	holdFrameCache   [][]*texture.TextureRegion
+	tailCache        []resolvedTail
 }
 
 // SetScoreTime sets the replay timestamp shown on the results screen.

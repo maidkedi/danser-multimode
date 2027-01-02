@@ -3,6 +3,7 @@ package mania
 import (
 	"math"
 	"strconv"
+	"strings"
 
 	"github.com/go-gl/mathgl/mgl32"
 	"github.com/wieku/danser-go/app/beatmap/difficulty"
@@ -68,8 +69,12 @@ func computeStageSplit(keyCount int, ini *skin.ManiaKeyInfo, s480 float64) (gap 
 // left to right starting at stageX. When the stage is split (splitGap > 0) the
 // StageSeparation gap is inserted right after the left half (after column
 // splitLeft-1), pushing the right half further right.
-func computeColumnX(keyCount int, colW, colSpacing []float64, stageX, splitGap float64, splitLeft int) []float64 {
-	colX := make([]float64, keyCount)
+func computeColumnX(keyCount int, colW, colSpacing []float64, stageX, splitGap float64, splitLeft int, colX []float64) []float64 {
+	if cap(colX) < keyCount {
+		colX = make([]float64, keyCount)
+	} else {
+		colX = colX[:keyCount:keyCount]
+	}
 	curX := stageX
 	for c := 0; c < keyCount; c++ {
 		colX[c] = curX
@@ -83,6 +88,27 @@ func computeColumnX(keyCount int, colW, colSpacing []float64, stageX, splitGap f
 	}
 
 	return colX
+}
+
+// ensureDrawScratch grows the per-player scratch buffers used by Draw so the
+// steady state performs zero heap allocations per frame.
+func (p *ManiaPlayer) ensureDrawScratch() {
+	if cap(p.colWScratch) < p.keyCount {
+		p.colWScratch = make([]float64, p.keyCount)
+	}
+	if cap(p.colSpacingScratch) < max(0, p.keyCount-1) {
+		p.colSpacingScratch = make([]float64, max(0, p.keyCount-1))
+	}
+	if cap(p.holdingColsScratch) < p.keyCount {
+		p.holdingColsScratch = make([]bool, p.keyCount)
+	}
+	if cap(p.holdingStartScratch) < p.keyCount {
+		p.holdingStartScratch = make([]float64, p.keyCount)
+	}
+	if cap(p.spanXScratch) < 2 {
+		p.spanXScratch = make([]float64, 2)
+		p.spanWScratch = make([]float64, 2)
+	}
 }
 
 func resolveAnimFrame(frames []*texture.TextureRegion, time, frameTime float64) *texture.TextureRegion {
@@ -319,7 +345,9 @@ func (p *ManiaPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 	s480 := height / 480.0
 	s768 := height / 768.0
 
-	colW := make([]float64, p.keyCount)
+	// Reuse per-player scratch buffers to avoid per-frame allocations.
+	p.ensureDrawScratch()
+	colW := p.colWScratch[:p.keyCount]
 	osuDef := isOsuDefaultActive()
 	if ini != nil && len(ini.ColumnWidth) == p.keyCount {
 		for c := 0; c < p.keyCount; c++ {
@@ -344,7 +372,7 @@ func (p *ManiaPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 		}
 	}
 
-	colSpacing := make([]float64, max(0, p.keyCount-1))
+	colSpacing := p.colSpacingScratch[:max(0, p.keyCount-1)]
 	if ini != nil {
 		for c := 0; c < len(colSpacing) && c < len(ini.ColumnSpacing); c++ {
 			colSpacing[c] = ini.ColumnSpacing[c] * s480
@@ -366,14 +394,17 @@ func (p *ManiaPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 		stageX = ini.ColumnStart * s480
 	}
 
-	colX := computeColumnX(p.keyCount, colW, colSpacing, stageX, splitGap, splitLeft)
+	p.colXScratch = computeColumnX(p.keyCount, colW, colSpacing, stageX, splitGap, splitLeft, p.colXScratch)
+	colX := p.colXScratch
 
 	// Horizontal spans of the stage(s). When SplitStages is active the
 	// playfield is drawn as two separate stages with a StageSeparation gap
 	// between them, so full-width elements (barlines, judgement line,
 	// StageHint) are drawn per span instead of crossing the gap.
-	spanX := []float64{stageX}
-	spanW := []float64{stageW}
+	spanX := p.spanXScratch[:1]
+	spanW := p.spanWScratch[:1]
+	spanX[0] = stageX
+	spanW[0] = stageW
 	if splitGap > 0 && splitLeft > 0 && splitLeft < p.keyCount {
 		leftW := 0.0
 		for c := 0; c < splitLeft; c++ {
@@ -382,8 +413,12 @@ func (p *ManiaPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 				leftW += colSpacing[c]
 			}
 		}
-		spanX = []float64{stageX, stageX + leftW + splitGap}
-		spanW = []float64{leftW, stageW - leftW - splitGap}
+		spanX = p.spanXScratch[:2]
+		spanX[0] = stageX
+		spanX[1] = stageX + leftW + splitGap
+		spanW = p.spanWScratch[:2]
+		spanW[0] = leftW
+		spanW[1] = stageW - leftW - splitGap
 	}
 
 	hitPos := 402.0 * s480
@@ -1293,17 +1328,47 @@ func drawLNBody(b *batch.QuadBatch, holdRg *texture.TextureRegion, x, topY, cw, 
 	}
 }
 
-func (p *ManiaPlayer) drawNotes(b *batch.QuadBatch, colX, colW []float64, height, hitY, nowScroll, scrollWindowMs, scrollDistance, sign, alpha, noteAlpha, time, animTime, noteScaleWidthOverride float64, bodyStyle, splitLeft, specialStyle int, upscroll, noteFlipY bool, noteTex, headTex, holdTex, tailTex []string) {
-	noteFrameCache := make([][]*texture.TextureRegion, p.keyCount)
-	headFrameCache := make([][]*texture.TextureRegion, p.keyCount)
-	holdFrameCache := make([][]*texture.TextureRegion, p.keyCount)
-	tailCache := make([]resolvedTail, p.keyCount)
-	for c := 0; c < p.keyCount; c++ {
-		noteFrameCache[c] = resolveNoteFramesCol(c, p.keyCount, splitLeft, specialStyle, noteTex)
-		headFrameCache[c] = resolveHeadFramesCol(c, p.keyCount, splitLeft, specialStyle, headTex, noteTex)
-		holdFrameCache[c] = resolveHoldFramesCol(c, p.keyCount, splitLeft, specialStyle, holdTex)
-		tailCache[c] = resolveTailFramesCol(c, p.keyCount, splitLeft, specialStyle, tailTex, headTex, noteTex)
+// maniaFrameCacheKey identifies the skin-frame-resolution inputs so the
+// per-column frame caches can be reused across frames. The resolve* functions
+// are deterministic given these inputs and skin.GetFrames itself memoizes,
+// so reusing the slices produces identical renders with zero per-frame allocs.
+type maniaFrameCacheKey struct {
+	keyCount, splitLeft, specialStyle int
+	noteTex, headTex, holdTex, tailTex string
+}
+
+// refreshFrameCaches re-resolves the per-column note/head/hold/tail frame
+// caches in-place when the skin configuration changed since the last frame.
+func (p *ManiaPlayer) refreshFrameCaches(splitLeft, specialStyle int, noteTex, headTex, holdTex, tailTex []string) {
+	key := maniaFrameCacheKey{p.keyCount, splitLeft, specialStyle, strings.Join(noteTex, "\x00"), strings.Join(headTex, "\x00"), strings.Join(holdTex, "\x00"), strings.Join(tailTex, "\x00")}
+	if p.frameCacheKey == key && len(p.noteFrameCache) == p.keyCount {
+		return
 	}
+	p.frameCacheKey = key
+	if cap(p.noteFrameCache) < p.keyCount {
+		p.noteFrameCache = make([][]*texture.TextureRegion, p.keyCount)
+		p.headFrameCache = make([][]*texture.TextureRegion, p.keyCount)
+		p.holdFrameCache = make([][]*texture.TextureRegion, p.keyCount)
+		p.tailCache = make([]resolvedTail, p.keyCount)
+	}
+	p.noteFrameCache = p.noteFrameCache[:p.keyCount]
+	p.headFrameCache = p.headFrameCache[:p.keyCount]
+	p.holdFrameCache = p.holdFrameCache[:p.keyCount]
+	p.tailCache = p.tailCache[:p.keyCount]
+	for c := 0; c < p.keyCount; c++ {
+		p.noteFrameCache[c] = resolveNoteFramesCol(c, p.keyCount, splitLeft, specialStyle, noteTex)
+		p.headFrameCache[c] = resolveHeadFramesCol(c, p.keyCount, splitLeft, specialStyle, headTex, noteTex)
+		p.holdFrameCache[c] = resolveHoldFramesCol(c, p.keyCount, splitLeft, specialStyle, holdTex)
+		p.tailCache[c] = resolveTailFramesCol(c, p.keyCount, splitLeft, specialStyle, tailTex, headTex, noteTex)
+	}
+}
+
+func (p *ManiaPlayer) drawNotes(b *batch.QuadBatch, colX, colW []float64, height, hitY, nowScroll, scrollWindowMs, scrollDistance, sign, alpha, noteAlpha, time, animTime, noteScaleWidthOverride float64, bodyStyle, splitLeft, specialStyle int, upscroll, noteFlipY bool, noteTex, headTex, holdTex, tailTex []string) {
+	p.refreshFrameCaches(splitLeft, specialStyle, noteTex, headTex, holdTex, tailTex)
+	noteFrameCache := p.noteFrameCache
+	headFrameCache := p.headFrameCache
+	holdFrameCache := p.holdFrameCache
+	tailCache := p.tailCache
 
 	noteHeightFor := func(rg *texture.TextureRegion, cw float64) float64 {
 		if rg == nil || rg.Width <= 0 || rg.Height <= 0 {
