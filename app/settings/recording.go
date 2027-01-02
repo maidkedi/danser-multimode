@@ -25,7 +25,7 @@ func initRecording() *recording {
 			Bitrate:           "10M",
 			CRF:               14,
 			Profile:           "high",
-			Preset:            "faster",
+			Preset:            "veryfast",
 			AdditionalOptions: "",
 		},
 		X265Settings: &x265Settings{
@@ -49,7 +49,7 @@ func initRecording() *recording {
 			Bitrate:           "10M",
 			CQ:                22,
 			Profile:           "high",
-			Preset:            "p4",
+			Preset:            "p2",
 			AdditionalOptions: "",
 		},
 		HEVCNvencSettings: &hevcNvencSettings{
