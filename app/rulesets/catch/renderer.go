@@ -20,18 +20,19 @@ import (
 var _ multimode.ModePlayer = (*CatchPlayer)(nil)
 
 const (
-	pfRatioW      = 512.0
-	pfScreenH     = 480.0
-	catcherPlayY  = 420.0 // osu!stable plate Y in 640x480 coordinates
-	missFade      = 250.0 // osu!stable missed fruit drop/fade duration (ms)
-	ghostLife     = 200.0
-	beamLife      = 420.0
-	beamHeight    = 0.66
-	comboYOff     = 195.0
-	comboPopLife  = 300.0 // osu!stable combo pop & echo duration (ms)
-	comboPopScale = 0.25
-	comboEchoMult = 1.40
-	splashLife    = 170.0 // caught fruit landing splash glow duration (ms)
+	pfRatioW        = 512.0
+	pfScreenH       = 480.0
+	catcherPlayY    = 412.0 // osu!stable plate surface Y in 640x480 coordinates
+	plateFruitScale = 0.52  // caught fruits on plate & detached pile are ~half falling size in osu!stable
+	missFade        = 250.0 // osu!stable missed fruit drop/fade duration (ms)
+	ghostLife       = 260.0 // osu!stable dash/hyperdash afterimage duration (ms)
+	beamLife        = 360.0
+	beamHeight      = 0.66
+	comboYOff       = 195.0
+	comboPopLife    = 300.0 // osu!stable combo pop & echo duration (ms)
+	comboPopScale   = 0.25
+	comboEchoMult   = 1.40
+	splashLife      = 140.0 // caught fruit landing splash glow duration (ms)
 
 	// Hidden fade-out window (osu!stable catch): fruits fade smoothly from
 	// fully visible to invisible between these approach-progress values.
@@ -78,17 +79,18 @@ func bananaFallScale(progress, scaleMult float64) float64 {
 	return (0.25 + 0.75*ease) * scaleMult
 }
 
-// catchBeamMetrics computes osu!stable combo + kiai scaling for per-fruit hit lighting:
-// small/subtle at low combo, taller/wider/brighter at high combo, boosted during Kiai.
+// catchBeamMetrics computes osu!stable combo + kiai scaling for catcher-anchored hit lighting:
+// compact/slender flame at low combo, taller laser-like plume reaching through combo at 180-200+,
+// boosted during Kiai.
 func catchBeamMetrics(combo int64, kiai bool) (heightFrac, widthMult, alphaMult float64) {
 	comboT := clamp(float64(combo)/200.0, 0.0, 1.0)
-	heightFrac = 0.28 + 0.50*comboT
-	widthMult = 0.65 + 0.50*comboT
-	alphaMult = 0.55 + 0.45*comboT
+	heightFrac = 0.22 + 0.36*comboT
+	widthMult = 0.78 + 0.38*comboT
+	alphaMult = 0.72 + 0.32*comboT
 	if kiai {
-		heightFrac = math.Min(0.96, heightFrac*1.22)
-		widthMult *= 1.18
-		alphaMult = math.Min(1.25, alphaMult*1.20)
+		heightFrac = math.Min(0.72, heightFrac*1.20)
+		widthMult *= 1.15
+		alphaMult = math.Min(1.25, alphaMult*1.18)
 	}
 	return heightFrac, widthMult, alphaMult
 }
@@ -129,11 +131,11 @@ func hyperDashAfterImageColor(alpha float64) color2.Color {
 		// Skins like Motionctb+(white) set HyperDashAfterImage: 0,0,0,0 to keep
 		// bright translucent neutral afterimages instead of solid black silhouettes.
 		if c.R == 0 && c.G == 0 && c.B == 0 {
-			return color2.NewRGBA(1, 1, 1, f32(alpha*0.58))
+			return color2.NewRGBA(1, 1, 1, f32(alpha*0.78))
 		}
-		return withAlpha(c, alpha*0.58)
+		return withAlpha(c, alpha*0.78)
 	}
-	return color2.NewRGBA(1, 0, 0, f32(alpha*0.58))
+	return color2.NewRGBA(1, 0, 0, f32(alpha*0.78))
 }
 
 func hyperDashFruitColor(alpha float64) color2.Color {
@@ -285,7 +287,9 @@ func (p *CatchPlayer) drawObjects(b *batch.QuadBatch, pfX, pfY, catcherY, scale,
 
 		progress := 1.0 - (o.Time-time)/p.preempt
 		spawnY := pfY - fruitD*0.5
-		y := spawnY + progress*(catcherY-spawnY)
+		// Contact the top surface of the catcher plate at progress=1.0 rather than sinking deep into the catcher.
+		landY := catcherY - fruitD*0.26
+		y := spawnY + progress*(landY-spawnY)
 		a := alpha
 
 		if time > o.Time {
@@ -454,7 +458,7 @@ func (p *CatchPlayer) drawGhostTrail(b *batch.QuadBatch, pfX, catcherY, scale, t
 			continue
 		}
 		t := 1.0 - age/ghostLife
-		a := alpha * t * t
+		a := alpha * t
 		if a <= 0.005 {
 			continue
 		}
@@ -468,9 +472,9 @@ func (p *CatchPlayer) drawGhostTrail(b *batch.QuadBatch, pfX, catcherY, scale, t
 
 		var col color2.Color
 		if g.hyper {
-			// osu!stable HyperDash afterimages use additive blending + slight scale-out.
+			// osu!stable HyperDash afterimages: prominent, bright trail fading smoothly.
 			b.SetAdditive(true)
-			s := 1.0 + 0.05*(age/ghostLife)
+			s := 1.0 + 0.03*(age/ghostLife)
 			cw := cSize * s
 			ch := cH * s
 			col = hyperDashAfterImageColor(a)
@@ -478,7 +482,7 @@ func (p *CatchPlayer) drawGhostTrail(b *batch.QuadBatch, pfX, catcherY, scale, t
 			b.SetAdditive(false)
 			continue
 		}
-		col = color2.NewRGBA(1, 1, 1, f32(a*0.42))
+		col = color2.NewRGBA(1, 1, 1, f32(a*0.62))
 		multimode.DrawSkinTextureFlipped(b, tex, pfX+g.x*scale-cSize/2, topY, cSize, cH, g.facing < 0, false, col)
 	}
 }
@@ -505,7 +509,7 @@ func (p *CatchPlayer) drawCatcherBeam(b *batch.QuadBatch, pfX, catcherY, height,
 	}
 
 	b.SetAdditive(true)
-	baseW := p.catcherWidth * scale * 0.44
+	baseW := p.catcherWidth * scale * 0.34
 	kiaiNow := p.kiaiActive(time)
 	kiaiPulse := 1.0
 	if kiaiNow {
@@ -518,24 +522,25 @@ func (p *CatchPlayer) drawCatcherBeam(b *batch.QuadBatch, pfX, catcherY, height,
 		}
 		t := 1.0 - age/beamLife
 		fade := t * t
-		bx := pfX + bm.x*scale
+		// osu!stable hit lighting is anchored to the catcher plate (moves with catcherX).
+		bx := pfX + (p.catcherX+bm.offsetX)*scale
 		isKiai := bm.kiai || kiaiNow
 		hFrac, wMult, aMult := catchBeamMetrics(bm.combo, isKiai)
 		pulse := 1.0
 		if isKiai {
 			pulse = kiaiPulse
 		}
-		beamH := hFrac * pulse * height * (0.42 + 0.58*t)
+		beamH := hFrac * pulse * height * (0.45 + 0.55*t)
 		bw := baseW * wMult * pulse
 		var col color2.Color
 		if bm.isBanana {
-			col = bananaTintAt(bm.colorIdx, clamp(alpha*0.78*aMult*fade, 0, 1))
+			col = bananaTintAt(bm.colorIdx, clamp(alpha*0.92*aMult*fade, 0, 1))
 		} else {
-			col = fruitColorAt(bm.colorIdx, clamp(alpha*0.78*aMult*fade, 0, 1))
+			col = fruitColorAt(bm.colorIdx, clamp(alpha*0.92*aMult*fade, 0, 1))
 		}
-		core := color2.NewRGBA(1, 1, 1, f32(clamp(alpha*0.90*aMult*fade, 0, 1)))
+		core := color2.NewRGBA(1, 1, 1, f32(clamp(alpha*1.0*aMult*fade, 0, 1)))
 
-		// Outer ComboColor plume rising straight up from (bx, catcherY).
+		// Outer ComboColor plume rising straight up from the catcher plate.
 		b.SetColorM(col)
 		b.SetTranslation(vector.NewVec2d(bx, catcherY-beamH*0.48))
 		b.SetSubScale(1, 1)
@@ -543,10 +548,10 @@ func (p *CatchPlayer) drawCatcherBeam(b *batch.QuadBatch, pfX, catcherY, height,
 		b.SetRotation(0)
 		b.DrawUnit(*rg)
 
-		// Bright white inner core anchored at the catch point.
+		// Bright white inner laser core anchored at the catch point on the plate.
 		b.SetColorM(core)
 		b.SetTranslation(vector.NewVec2d(bx, catcherY-beamH*0.40))
-		b.SetScale(bw*0.44, beamH*0.42)
+		b.SetScale(bw*0.42, beamH*0.42)
 		b.DrawUnit(*rg)
 
 		// Crisp plate landing splash/glow right where the fruit hits the catcher plate.
@@ -608,8 +613,20 @@ func (p *CatchPlayer) drawCatcher(b *batch.QuadBatch, pfX, catcherY, scale, time
 			b.SetAdditive(false)
 		}
 
-		// Normal crisp catcher sprite preserving full skin colours & detail.
-		drawCatcherTex(b, tex, cx, topY, cSize, cH, flipX, tilt, color2.NewRGBA(1, 1, 1, f32(alpha)))
+		// osu!stable tints the catcher sprite itself with [CatchTheBeat] HyperDash color
+		// during HyperDash (blending smoothly via glow envelope).
+		baseCol := color2.NewRGBA(1, 1, 1, f32(alpha))
+		if glow > 0.01 {
+			hc := hyperDashCatcherColor(alpha)
+			g32 := float32(clamp(glow, 0, 1))
+			baseCol = color2.NewRGBA(
+				1.0+(hc.R-1.0)*g32,
+				1.0+(hc.G-1.0)*g32,
+				1.0+(hc.B-1.0)*g32,
+				f32(alpha),
+			)
+		}
+		drawCatcherTex(b, tex, cx, topY, cSize, cH, flipX, tilt, baseCol)
 
 		// Additive HyperDash rim highlight on top so edges gleam without washing out detail.
 		if glow > 0.01 {
@@ -804,29 +821,29 @@ func (p *CatchPlayer) drawPlateFruits(b *batch.QuadBatch, pfX, catcherY, scale, 
 	for i := range p.pile {
 		o := p.pile[i]
 		name := fruitTextures[paletteIndex(o.ColorIndex)]
-		d := fruitD
+		// osu!stable shrinks caught fruits to ~half size on the plate.
+		d := fruitD * plateFruitScale
 		col := fruitColorAt(o.ColorIndex, alpha)
 		if o.Type == ObjDroplet {
 			name = "fruit-drop"
-			d = fruitD * 0.55
+			d = fruitD * 0.34
 		} else if o.Type == ObjBanana {
 			name = "fruit-bananas"
-			d = fruitD * 0.85
+			d = fruitD * 0.48
 			col = bananaTintAt(o.ColorIndex, alpha)
 		}
-		bounceScale := 1.0
-		bounceY := 0.0
-		if age := (time - o.CatchTime) / p.clockRate; age >= 0 && age < 110.0 {
-			u := 1.0 - age/110.0
-			bounceScale = 1.0 + 0.16*(u*u)
-			bounceY = 4.0 * scale * (u * u)
+		// Quick shrink-in settle (1.28x -> 1.0x over 70ms) upon contacting the plate.
+		settleScale := 1.0
+		if age := (time - o.CatchTime) / p.clockRate; age >= 0 && age < 70.0 {
+			u := 1.0 - age/70.0
+			settleScale = 1.0 + 0.28*(u*u)
 		}
 		// Subtle inertia sway proportional to stack height when catcher reverses direction.
-		swayFactor := (o.CatchOffsetY + 6.0) / 34.0
+		swayFactor := (o.CatchOffsetY + 4.0) / 26.0
 		px := cx + (o.CatchOffsetX+p.pileSway*swayFactor)*scale
-		// Rest the fruit cleanly ON TOP of the plate surface, stacking overlapping fruits upward.
-		py := catcherY - d*0.38 - o.CatchOffsetY*scale - bounceY
-		drawFruitSkinRot(b, name, px, py, d*bounceScale, o.Rotation+p.pileSway*0.012*swayFactor, col, alpha, o.HyperDash && showAura, 0.5, 1.2*scale)
+		// Rest the compact fruit cleanly ON TOP of the plate surface, stacking upward.
+		py := catcherY - d*0.42 - o.CatchOffsetY*scale
+		drawFruitSkinRot(b, name, px, py, d*settleScale, o.Rotation+p.pileSway*0.012*swayFactor, col, alpha, o.HyperDash && showAura, 0.5, 1.0*scale)
 	}
 }
 
@@ -889,18 +906,18 @@ func (p *CatchPlayer) drawParticles(b *batch.QuadBatch, pfX, catcherY, scale, al
 		y := catcherY - pt.y*scale
 
 		name := fruitTextures[paletteIndex(pt.colorIdx)]
-		d := fruitD
+		d := fruitD * plateFruitScale
 		col := fruitColorAt(pt.colorIdx, a)
 		switch pt.fruitType {
 		case ObjDroplet:
 			name = "fruit-drop"
-			d = fruitD * 0.55
+			d = fruitD * 0.34
 		case ObjTinyDroplet:
 			name = "fruit-drop"
-			d = fruitD * 0.32
+			d = fruitD * 0.22
 		case ObjBanana:
 			name = "fruit-bananas"
-			d = fruitD * 0.85
+			d = fruitD * 0.48
 			col = bananaTintAt(pt.colorIdx, a)
 		}
 		drawFruitSkinRot(b, name, x, y, d, pt.rot, col, a, pt.hyperDash && showAura, 0.3, 1.2*scale)

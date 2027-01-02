@@ -22,7 +22,7 @@ type catcherGhost struct {
 }
 
 type catchBeam struct {
-	x        float64 // exact playfield X where fruit landed on the plate
+	offsetX  float64 // horizontal offset relative to catcherX (anchored to catcher!)
 	colorIdx int
 	isBanana bool
 	combo    int64
@@ -492,15 +492,15 @@ func (p *CatchPlayer) Update(time float64) {
 		}
 	}
 
-	// osu!stable HyperDash spawns afterimages tightly (~15ms), normal dash slightly wider (~22ms).
-	ghostInterval := 22.0
+	// osu!stable HyperDash and normal dash both leave a dense, unmistakable trail (~14-16ms).
+	ghostInterval := 16.0
 	if p.hyperDash {
-		ghostInterval = 15.0
+		ghostInterval = 14.0
 	}
 	if (p.dashing || p.hyperDash) && (math.Abs(dx) > 0.05 || p.hyperDash) && (time-p.lastGhostTime)/p.clockRate >= ghostInterval {
 		p.ghosts = append(p.ghosts, catcherGhost{x: p.catcherX, facing: p.catcherFacing, hyper: p.hyperDash, time: time})
-		if len(p.ghosts) > 20 {
-			p.ghosts = p.ghosts[len(p.ghosts)-20:]
+		if len(p.ghosts) > 24 {
+			p.ghosts = p.ghosts[len(p.ghosts)-24:]
 		}
 		p.lastGhostTime = time
 	}
@@ -613,7 +613,7 @@ func (p *CatchPlayer) judgeUpTo(time float64) {
 				p.countGeki++
 				p.score += 1100
 				kiaiNow := p.kiaiActive(o.Time)
-				p.pushBeam(o.X, o.ColorIndex, true, p.combo, kiaiNow, o.Time)
+				p.pushBeam(o.CatchOffsetX, o.ColorIndex, true, p.combo, kiaiNow, o.Time)
 				p.pushPile(o)
 				sparkCount := 2
 				if kiaiNow {
@@ -653,7 +653,7 @@ func (p *CatchPlayer) judgeFruit(o *CatchObject, cx float64, caught bool) {
 		p.lastCatchTime = o.Time
 		p.lastCatchColorIdx = o.ColorIndex
 		kiaiNow := p.kiaiActive(o.Time)
-		p.pushBeam(o.X, o.ColorIndex, false, p.combo, kiaiNow, o.Time)
+		p.pushBeam(o.CatchOffsetX, o.ColorIndex, false, p.combo, kiaiNow, o.Time)
 		if kiaiNow {
 			p.spawnKiaiSparks(o.X, o.ColorIndex, false, o.Time, 3)
 		}
@@ -688,7 +688,7 @@ func (p *CatchPlayer) judgeDroplet(o *CatchObject, cx float64, caught bool) {
 		p.lastCatchTime = o.Time
 		p.lastCatchColorIdx = o.ColorIndex
 		kiaiNow := p.kiaiActive(o.Time)
-		p.pushBeam(o.X, o.ColorIndex, false, p.combo, kiaiNow, o.Time)
+		p.pushBeam(o.CatchOffsetX, o.ColorIndex, false, p.combo, kiaiNow, o.Time)
 		if kiaiNow {
 			p.spawnKiaiSparks(o.X, o.ColorIndex, false, o.Time, 2)
 		}
@@ -730,10 +730,10 @@ func (p *CatchPlayer) recomputeScoreV2() {
 	p.score = int64(math.Round(1000000 * p.acc * (0.9 + 0.1*comboFactor)))
 }
 
-func (p *CatchPlayer) pushBeam(x float64, colorIdx int, isBanana bool, combo int64, kiai bool, t float64) {
-	p.beams = append(p.beams, catchBeam{x: x, colorIdx: colorIdx, isBanana: isBanana, combo: combo, kiai: kiai, time: t})
-	if len(p.beams) > 18 {
-		p.beams = p.beams[len(p.beams)-18:]
+func (p *CatchPlayer) pushBeam(offsetX float64, colorIdx int, isBanana bool, combo int64, kiai bool, t float64) {
+	p.beams = append(p.beams, catchBeam{offsetX: offsetX, colorIdx: colorIdx, isBanana: isBanana, combo: combo, kiai: kiai, time: t})
+	if len(p.beams) > 12 {
+		p.beams = p.beams[len(p.beams)-12:]
 	}
 }
 
@@ -1002,16 +1002,16 @@ func (p *CatchPlayer) updateHP(dt float64) {
 }
 
 func (p *CatchPlayer) pushPile(o *CatchObject) {
-	// Stack overlapping caught fruits naturally upward on the plate (capped at 44 osu! px).
+	// Stack compact (~0.52x) caught fruits naturally upward on the plate (capped at 26 osu! px).
 	y := 0.0
 	for _, ex := range p.pile {
-		if math.Abs(ex.CatchOffsetX-o.CatchOffsetX) < 18.0 {
-			if nextY := ex.CatchOffsetY + 6.5; nextY > y {
+		if math.Abs(ex.CatchOffsetX-o.CatchOffsetX) < 12.0 {
+			if nextY := ex.CatchOffsetY + 4.5; nextY > y {
 				y = nextY
 			}
 		}
 	}
-	o.CatchOffsetY = clamp(y, 0, 44.0)
+	o.CatchOffsetY = clamp(y, 0, 26.0)
 	p.pile = append(p.pile, o)
 	if len(p.pile) > pileLimit {
 		p.pile = p.pile[1:]
