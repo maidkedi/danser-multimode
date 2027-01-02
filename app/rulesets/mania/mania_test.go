@@ -750,7 +750,7 @@ func TestSplitStagesColumnX(t *testing.T) {
 		t.Fatalf("computeStageSplit(4, SplitStages=true, sep=50, s480=2) = (%v, %d), want (100, 2)", gap, left)
 	}
 	colW := []float64{30, 30, 30, 30}
-	colX := computeColumnX(4, colW, nil, 100, gap, left)
+	colX := computeColumnX(4, colW, nil, 100, gap, left, nil)
 	want := []float64{100, 130, 260, 290}
 	for i := range want {
 		if colX[i] != want[i] {

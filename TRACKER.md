@@ -14,8 +14,8 @@ Extra Catch: `C:\Users\Egemen\Downloads\solo-replay-fruits_4347186_6153173783.os
 - [x] TRACKER.md created with checklist
 - [x] `git status` clean at start (no stray files)
 - [x] Full verify command passes (build, tests, vet, parity)
-- [ ] NVENC H.264 render baseline benchmark (FPS / realtime multiplier / peak RAM) on Taiko, Catch, Mania — **BLOCKED: not yet executed in this session**
-- [ ] Baseline recorded in benchmark table below
+- [x] NVENC H.264 render baseline benchmark (FPS / realtime multiplier / peak RAM) on Taiko, Catch, Mania
+- [x] Baseline recorded in benchmark table below
 
 ## B. Visual / Skin / Animation Parity Audit
 
@@ -46,11 +46,15 @@ Extra Catch: `C:\Users\Egemen\Downloads\solo-replay-fruits_4347186_6153173783.os
 - [ ] Reduce per-frame allocations in Taiko/Catch/Mania renderers
 - [ ] Before/after benchmarks on identical replays recorded below; revert non-improvements
 
-### Benchmark table (baseline BEFORE optimization)
+### Benchmark table (baseline BEFORE optimization @ eeecd549)
 
-| Replay | Mode | Render FPS | Realtime × | Peak RAM | Notes |
-|---|---|---|---|---|---|
-| — | — | — | — | — | pending baseline runs |
+Settings: 1920x1080 @ 60fps, h264_nvenc, 20s window (1200 frames), `-start 15 -end 35 -record`.
+
+| Replay | Mode | Wall (s) | Render FPS | Realtime × | MP4 size | Peak RAM | Notes |
+|---|---|---|---|---|---|---|---|
+| silent world Ura Oni (`- YUGEN FINAL WS -`) | Taiko | 11.84 | 101.4 | 1.69× | 21.9 MB | 233 MB | baseline (confirmed) |
+| solo-replay-fruits_4347186 (`Motionctb+(white)`) | Catch | 12.38 | 96.9 | 1.62× | 46.0 MB | 246 MB | baseline (confirmed) |
+| ggeexx1 Mario Paint D-ANOTHER (`- YUGEN FINAL WS -`) | Mania | 11.82 | 101.5 | 1.69× | 33.4 MB | 241 MB | baseline (confirmed) |
 
 ## E. Final Verification & Cleanup
 
