@@ -104,10 +104,12 @@ func (p *TaikoPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 	}
 	drawTrack(b, width, barSplit, trackY, trackH, alpha)
 	drawKiaiGlow(b, width, barSplit, trackY, trackH, time, alpha, kiaiFlash, p)
-	drawReceptor(b, receptorX, trackY, baseRadius, p, time, alpha, kiaiFlash)
+	// osu!stable Taiko z-order: barlines scroll BEHIND the receptor circle and
+	// conveyor notes — draw them before drawReceptor/drawNotes.
 	if showBarlines {
 		drawBarlines(b, p, time, scrollScale, barSplit, trackY, trackH, width, receptorX, alpha)
 	}
+	drawReceptor(b, receptorX, trackY, baseRadius, p, time, alpha, kiaiFlash)
 	drawNotes(b, p, time, scrollScale, barSplit, receptorX, trackY, baseRadius, width, alpha)
 	drawDrum(b, barSplit, drumX, trackY, trackH, baseRadius, p, time, alpha)
 	if showDrumCombo {
