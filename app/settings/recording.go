@@ -49,7 +49,7 @@ func initRecording() *recording {
 			Bitrate:           "10M",
 			CQ:                22,
 			Profile:           "high",
-			Preset:            "p7",
+			Preset:            "p4",
 			AdditionalOptions: "",
 		},
 		HEVCNvencSettings: &hevcNvencSettings{

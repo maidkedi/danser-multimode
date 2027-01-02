@@ -26,7 +26,7 @@ import (
 	"github.com/wieku/danser-go/framework/util/pixconv"
 )
 
-const MaxVideoBuffers = 10
+const MaxVideoBuffers = 16
 
 var cmdVideo *exec.Cmd
 
