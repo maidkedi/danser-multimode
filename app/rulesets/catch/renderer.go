@@ -180,13 +180,23 @@ func (p *CatchPlayer) Draw(b *batch.QuadBatch, camera mgl32.Mat4, width, height 
 	pfY := 0.0
 	catcherY := height * (catcherPlayY / pfScreenH)
 
-	p.drawGhostTrail(b, pfX, catcherY, scale, time, alpha)
+	// osu!stable Catch draw order (back to front):
+	//  1. catcher hit-lighting beams (behind catcher and all gameplay sprites)
+	//  2. falling objects (fruits/droplets/bananas tumble in front of everything
+	//     except the plate pile and catcher sprite)
+	//  3. HyperDash ghost afterimages
+	//  4. catcher sprite (+ HyperDash additive glow)
+	//  5. plate fruit pile (fruits sit ON TOP of the catcher plate)
+	//  6. detached plate particles falling off the pile
+	//  7. kiai sparks bursting at the plate
+	//  8. combo counter
 	p.drawCatcherBeam(b, pfX, catcherY, height, scale, time, alpha)
+	p.drawObjects(b, pfX, pfY, catcherY, scale, time, alpha)
+	p.drawGhostTrail(b, pfX, catcherY, scale, time, alpha)
 	p.drawCatcher(b, pfX, catcherY, scale, time, alpha)
 	p.drawPlateFruits(b, pfX, catcherY, scale, time, alpha)
-	p.drawKiaiSparks(b, pfX, catcherY, scale, time, alpha)
 	p.drawParticles(b, pfX, catcherY, scale, alpha)
-	p.drawObjects(b, pfX, pfY, catcherY, scale, time, alpha)
+	p.drawKiaiSparks(b, pfX, catcherY, scale, time, alpha)
 	p.drawCombo(b, pfX, catcherY, scale, time, alpha)
 	p.drawFlashlight(b, pfX, catcherY, width, height, scale, alpha)
 	p.drawPopups(b, pfX, catcherY, scale, time, alpha)
