@@ -561,19 +561,14 @@ func (p *CatchPlayer) judgeUpTo(time float64) {
 			cx = p.catcherX
 			caught = math.Abs(o.X-cx) <= p.halfCatchWidth
 		} else {
-			// osu!stable checks plate catch across a small vertical plate thickness
-			// window around o.Time (~±10ms real time, i.e. 1 frame of fall) rather
-			// than a zero-width instant, so fast hyperdash edge-catches land cleanly.
+			// osu!stable checks plate catch at o.Time and across the brief (~2ms)
+			// downward pass-through of the plate surface (never before o.Time).
 			caught = math.Abs(o.X-cx) <= p.halfCatchWidth
 			if !caught && !p.isAutoplay && (o.Type == ObjFruit || o.Type == ObjDroplet) {
-				halfWin := 4.0 * p.clockRate
-				for _, off := range [...]float64{-halfWin, halfWin} {
-					tx := p.catcherXAt(o.Time + off)
-					if math.Abs(o.X-tx) <= p.halfCatchWidth {
-						cx = tx
-						caught = true
-						break
-					}
+				tx := p.catcherXAt(o.Time + 2.0*p.clockRate)
+				if math.Abs(o.X-tx) <= p.halfCatchWidth {
+					cx = tx
+					caught = true
 				}
 			}
 		}

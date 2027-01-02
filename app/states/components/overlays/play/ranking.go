@@ -332,6 +332,22 @@ func newRankingPanel(data rankingData, bMap *beatmap.BeatMap, hitError *HitError
 		panel.manager.Add(panel.countGeki)
 		panel.manager.Add(panel.countKatu)
 		panel.manager.Add(panel.countMiss)
+	case multimode.ModeCatch:
+		// osu!stable Catch Results Screen layout (4 slots):
+		// Left: Fruits (300), Drops (100), Tiny Droplets (50);
+		// Right Row 1: Misses (0). Geki/Katu are not shown on the Catch results panel.
+		fruitIcon := hitTex("fruit-apple", hitTex("fruit-ryuuta", "hit300"))
+		dropIcon := hitTex("fruit-grapes", hitTex("fruit-drop", "hit100"))
+		tinyIcon := hitTex("fruit-drop", "hit50")
+		panel.count300 = NewHitCounter(fruitIcon, fmt.Sprintf("%d", data.Count300), vector.NewVec2d(img1, row1))
+		panel.count100 = NewHitCounter(dropIcon, fmt.Sprintf("%d", data.Count100), vector.NewVec2d(img1, row2))
+		panel.count50 = NewHitCounter(tinyIcon, fmt.Sprintf("%d", data.Count50), vector.NewVec2d(img1, row3))
+		panel.countMiss = NewHitCounter("hit0", fmt.Sprintf("%d", data.CountMiss), vector.NewVec2d(img2, row1))
+
+		panel.manager.Add(panel.count300)
+		panel.manager.Add(panel.count100)
+		panel.manager.Add(panel.count50)
+		panel.manager.Add(panel.countMiss)
 	default:
 		panel.count300 = NewHitCounter("hit300", fmt.Sprintf("%dx", data.Count300), vector.NewVec2d(img1, row1))
 		panel.count100 = NewHitCounter("hit100", fmt.Sprintf("%dx", data.Count100), vector.NewVec2d(img1, row2))
